@@ -1,0 +1,1039 @@
+import React, { useState, useEffect, useRef } from 'react';
+import { MomentCard } from './components/MomentCard';
+import { Chat } from './components/Chat';
+import { LoginPage } from './components/LoginPage';
+import { Search, PlusSquare, X, Upload, MapPin as MapPinIcon, MessageSquare, LogOut, Image as ImageIcon, Video as VideoIcon, Calendar, Bell, ChevronUp, ChevronDown } from 'lucide-react';
+import { Moment, User } from './types';
+import { motion, AnimatePresence } from 'motion/react';
+
+const PROFILE_OVERRIDES_KEY = 'moments_profile_overrides';
+const todayString = () => new Date().toISOString().slice(0, 10);
+
+export default function App() {
+  const [currentUser, setCurrentUser] = useState<User | null>(null);
+  const [activeVideoIndex, setActiveVideoIndex] = useState(0);
+  const [uploadedMoments, setUploadedMoments] = useState<Moment[]>([]);
+  const [isUploadModalOpen, setIsUploadModalOpen] = useState(false);
+  const [uploadType, setUploadType] = useState<'video' | 'image' | 'mixed'>('video');
+  const [isChatOpen, setIsChatOpen] = useState(true);
+  const [viewMode, setViewMode] = useState<'feed' | 'gallery' | 'timeline'>('feed');
+  const [filterType, setFilterType] = useState<'all' | 'video' | 'image'>('all');
+  const [uploadFiles, setUploadFiles] = useState<File[]>([]);
+  const [uploadDescription, setUploadDescription] = useState('');
+  const [uploadLocation, setUploadLocation] = useState('');
+  const [uploadDate, setUploadDate] = useState(todayString());
+  const [dateInputMode, setDateInputMode] = useState<'auto' | 'manual'>('manual');
+  const [isUploading, setIsUploading] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState(0);
+  const [subscribeUploads, setSubscribeUploads] = useState<boolean>(() => localStorage.getItem('moments_subscribe_uploads') === 'true');
+  const [uploadNotice, setUploadNotice] = useState<string>('');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [isSearchOpen, setIsSearchOpen] = useState(false);
+  const [isProfileModalOpen, setIsProfileModalOpen] = useState(false);
+  const [gallerySortBy, setGallerySortBy] = useState<'date' | 'location'>('date');
+  const [galleryMediaFilter, setGalleryMediaFilter] = useState<'all' | 'video' | 'image'>('all');
+  const containerRef = useRef<HTMLDivElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const profileFileInputRef = useRef<HTMLInputElement>(null);
+
+  const getAvatarOverride = (userName: string): string | null => {
+    try {
+      const raw = localStorage.getItem(PROFILE_OVERRIDES_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as Record<string, string>;
+      return parsed[userName.toLowerCase()] || null;
+    } catch {
+      return null;
+    }
+  };
+
+  const saveAvatarOverride = (userName: string, avatar: string) => {
+    try {
+      const raw = localStorage.getItem(PROFILE_OVERRIDES_KEY);
+      const parsed = raw ? (JSON.parse(raw) as Record<string, string>) : {};
+      parsed[userName.toLowerCase()] = avatar;
+      localStorage.setItem(PROFILE_OVERRIDES_KEY, JSON.stringify(parsed));
+    } catch (err) {
+      console.error('Failed to persist avatar override:', err);
+    }
+  };
+
+  const filteredMoments = uploadedMoments.filter(moment => {
+    const matchesSearch = moment.description.toLowerCase().includes(searchQuery.toLowerCase()) ||
+                         moment.location.toLowerCase().includes(searchQuery.toLowerCase());
+    const matchesFilter = filterType === 'all' || moment.type === filterType;
+    return matchesSearch && matchesFilter;
+  });
+
+  const galleryMoments = filteredMoments
+    .filter((moment) => galleryMediaFilter === 'all' || moment.type === galleryMediaFilter)
+    .sort((a, b) => {
+      if (gallerySortBy === 'date') {
+        return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+      }
+      return a.location.localeCompare(b.location);
+    });
+
+  const galleryLocationGroups = galleryMoments.reduce((acc, moment) => {
+    const key = (moment.location || 'Unknown Location').trim() || 'Unknown Location';
+    if (!acc[key]) acc[key] = [];
+    acc[key].push(moment);
+    return acc;
+  }, {} as Record<string, Moment[]>);
+
+  const handleScroll = () => {
+    if (containerRef.current) {
+      const index = Math.round(containerRef.current.scrollTop / containerRef.current.clientHeight);
+      if (index !== activeVideoIndex) {
+        setActiveVideoIndex(index);
+      }
+    }
+  };
+
+  const scrollToFeedIndex = (index: number) => {
+    if (!containerRef.current) return;
+    const bounded = Math.max(0, Math.min(index, Math.max(0, filteredMoments.length - 1)));
+    setActiveVideoIndex(bounded);
+    containerRef.current.scrollTo({
+      top: bounded * containerRef.current.clientHeight,
+      behavior: 'smooth',
+    });
+  };
+
+  useEffect(() => {
+    const container = containerRef.current;
+    if (container) {
+      container.addEventListener('scroll', handleScroll);
+      return () => container.removeEventListener('scroll', handleScroll);
+    }
+  }, [activeVideoIndex]);
+
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const selectedFiles = Array.from(e.target.files || []);
+    if (selectedFiles.length === 0) return;
+
+    const isValidForMode = (file: File) => {
+      if (uploadType === 'video') return file.type.startsWith('video/');
+      if (uploadType === 'image') return file.type.startsWith('image/');
+      return file.type.startsWith('video/') || file.type.startsWith('image/');
+    };
+
+    const validFiles = selectedFiles.filter(isValidForMode);
+    if (validFiles.length !== selectedFiles.length) {
+      alert(`Some files were skipped because they do not match the ${uploadType} upload mode.`);
+    }
+
+    if (validFiles.length > 0) {
+      setUploadFiles(validFiles);
+    }
+  };
+
+  useEffect(() => {
+    // Check for saved user
+    const savedUser = localStorage.getItem('moments_user');
+    if (savedUser) {
+      const parsedUser = JSON.parse(savedUser) as User;
+      const avatarOverride = getAvatarOverride(parsedUser.name);
+      const userWithOverride = avatarOverride ? { ...parsedUser, avatar: avatarOverride } : parsedUser;
+      setCurrentUser(userWithOverride);
+      localStorage.setItem('moments_user', JSON.stringify(userWithOverride));
+    }
+
+    // Load persisted moments
+    fetch('/api/moments')
+      .then(res => res.json())
+      .then(data => setUploadedMoments(data))
+      .catch(err => console.error('Failed to load moments:', err));
+  }, []);
+
+  useEffect(() => {
+    localStorage.setItem('moments_subscribe_uploads', String(subscribeUploads));
+  }, [subscribeUploads]);
+
+  useEffect(() => {
+    if (!currentUser || !subscribeUploads) return;
+
+    const timer = setInterval(async () => {
+      try {
+        const res = await fetch('/api/moments');
+        const latest: Moment[] = await res.json();
+
+        const knownIds = new Set(uploadedMoments.map((m) => m.id));
+        const newOnes = latest.filter((m) => !knownIds.has(m.id));
+
+        if (newOnes.length > 0) {
+          setUploadedMoments(latest);
+          const fromOthers = newOnes.filter((m) => m.user.name.toLowerCase() !== currentUser.name.toLowerCase());
+          if (fromOthers.length > 0) {
+            setUploadNotice(`${fromOthers[0].user.name} uploaded ${fromOthers.length > 1 ? `${fromOthers.length} moments` : 'a new moment'}`);
+            setTimeout(() => setUploadNotice(''), 3000);
+          }
+        }
+      } catch {
+        // No-op: polling is best effort.
+      }
+    }, 15000);
+
+    return () => clearInterval(timer);
+  }, [currentUser, subscribeUploads, uploadedMoments]);
+
+  const handleLogin = (user: User) => {
+    const avatarOverride = getAvatarOverride(user.name);
+    const userWithOverride = avatarOverride ? { ...user, avatar: avatarOverride } : user;
+    setCurrentUser(userWithOverride);
+    localStorage.setItem('moments_user', JSON.stringify(userWithOverride));
+  };
+
+  const handleLogout = () => {
+    setCurrentUser(null);
+    localStorage.removeItem('moments_user');
+  };
+
+  const handleUploadSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (uploadFiles.length === 0) return;
+
+    setIsUploading(true);
+    setUploadProgress(0);
+
+    try {
+      const baseDate =
+        dateInputMode === 'manual' && uploadDate
+          ? new Date(`${uploadDate}T12:00:00`).toISOString()
+          : new Date(uploadFiles[0].lastModified).toISOString();
+
+      const resolvedLocation = uploadLocation.trim() || 'Unknown Location';
+
+      const newMoments: Moment[] = [];
+
+      for (let i = 0; i < uploadFiles.length; i += 1) {
+        const file = uploadFiles[i];
+        const formData = new FormData();
+        formData.append('file', file);
+
+        const url = await new Promise<string>((resolve, reject) => {
+          const xhr = new XMLHttpRequest();
+          xhr.open('POST', '/api/upload');
+
+          xhr.upload.onprogress = (event) => {
+            if (event.lengthComputable) {
+              const fileProgress = (event.loaded / event.total) * 100;
+              const overallProgress = ((i + fileProgress / 100) / uploadFiles.length) * 100;
+              setUploadProgress(Math.round(overallProgress));
+            }
+          };
+
+          xhr.onload = () => {
+            if (xhr.status >= 200 && xhr.status < 300) {
+              try {
+                const response = JSON.parse(xhr.responseText);
+                resolve(response.url);
+              } catch {
+                reject(new Error('Failed to parse upload response'));
+              }
+            } else {
+              reject(new Error('Upload failed'));
+            }
+          };
+
+          xhr.onerror = () => reject(new Error('Network error during upload'));
+          xhr.send(formData);
+        });
+
+        const fileType: Moment['type'] = file.type.startsWith('video/') ? 'video' : 'image';
+        const newMoment: Moment = {
+          id: `${Date.now()}-${i}`,
+          type: fileType,
+          url,
+          thumbnailUrl: '',
+          user: currentUser || {
+            id: 'anon',
+            name: 'Anonymous',
+            avatar: 'https://api.dicebear.com/7.x/avataaars/svg?seed=anon',
+          },
+          location: resolvedLocation,
+          description: uploadDescription,
+          likes: 0,
+          isLiked: false,
+          tags: uploadType === 'mixed' ? ['event'] : [],
+          createdAt: baseDate,
+        };
+
+        newMoments.push(newMoment);
+
+        await fetch('/api/moments', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(newMoment),
+        });
+      }
+
+      setUploadedMoments(prev => [...newMoments.reverse(), ...prev]);
+
+      setIsUploadModalOpen(false);
+      setUploadFiles([]);
+      setUploadDescription('');
+      setUploadLocation('');
+      setUploadDate(todayString());
+      setDateInputMode('manual');
+      setActiveVideoIndex(0);
+    } catch (err) {
+      console.error('Upload error:', err);
+      alert('Failed to upload media. Please try again.');
+    } finally {
+      setIsUploading(false);
+    }
+  };
+
+  const handleProfileImageChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file || !currentUser) return;
+
+    if (!file.type.startsWith('image/')) {
+      alert('Please select an image file for your profile picture.');
+      return;
+    }
+
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result !== 'string') return;
+
+      const updatedUser: User = {
+        ...currentUser,
+        avatar: reader.result,
+      };
+
+      setCurrentUser(updatedUser);
+      localStorage.setItem('moments_user', JSON.stringify(updatedUser));
+      saveAvatarOverride(currentUser.name, reader.result);
+
+      setUploadedMoments(prev =>
+        prev.map(moment =>
+          moment.user.name.toLowerCase() === currentUser.name.toLowerCase()
+            ? { ...moment, user: { ...moment.user, avatar: reader.result } }
+            : moment,
+        ),
+      );
+    };
+
+    reader.readAsDataURL(file);
+    e.target.value = '';
+  };
+
+  if (!currentUser) {
+    return <LoginPage onLogin={handleLogin} />;
+  }
+
+  const myMoments = uploadedMoments.filter(moment => (
+    moment.user.id === currentUser.id || moment.user.name.toLowerCase() === currentUser.name.toLowerCase()
+  ));
+  const uploadedVideosCount = myMoments.filter(moment => moment.type === 'video').length;
+  const uploadedImagesCount = myMoments.filter(moment => moment.type === 'image').length;
+  const totalLikesReceived = myMoments.reduce((sum, moment) => sum + moment.likes, 0);
+
+  return (
+    <div className="relative h-screen w-full bg-black overflow-hidden font-sans flex flex-col md:flex-row">
+      {/* Navigation - Left Rail (Desktop) / Bottom Bar (Mobile) */}
+      <div className="desktop-sidebar order-2 md:order-1 w-full md:w-20 h-20 md:h-full border-t md:border-t-0 md:border-r border-white/10 flex flex-row md:flex-col items-center md:items-stretch justify-between md:justify-start py-0 md:py-12 gap-0 md:gap-12 z-50 bg-black">
+        <div className="hidden md:flex w-full justify-center text-white font-black text-xl tracking-tight text-center">RM</div>
+        
+        <div className="desktop-sidebar-actions flex flex-row md:flex-col gap-4 md:gap-8 items-center md:items-center">
+          <button 
+            onClick={() => {
+              setDateInputMode('manual');
+              setUploadDate(todayString());
+              setIsUploadModalOpen(true);
+            }}
+            className="w-10 h-10 md:w-12 md:h-12 rounded-full border border-white/20 flex items-center justify-center text-white hover:bg-white hover:text-black transition-all"
+          >
+            <PlusSquare size={18} />
+          </button>
+          
+          <button 
+            onClick={() => setIsChatOpen(!isChatOpen)}
+            className={`w-10 h-10 md:w-12 md:h-12 rounded-full border flex items-center justify-center transition-all ${isChatOpen ? 'bg-white text-black border-white' : 'text-white border-white/20 hover:border-white'}`}
+          >
+            <MessageSquare size={18} />
+          </button>
+
+          <button 
+            onClick={() => setIsSearchOpen(!isSearchOpen)}
+            className={`w-10 h-10 md:w-12 md:h-12 rounded-full border flex items-center justify-center transition-all ${isSearchOpen ? 'bg-white text-black border-white' : 'text-white border-white/20 hover:border-white'}`}
+          >
+            <Search size={18} />
+          </button>
+
+          <button 
+            onClick={() => setViewMode(viewMode === 'feed' ? 'gallery' : 'feed')}
+            className={`w-10 h-10 md:w-12 md:h-12 rounded-full border flex items-center justify-center transition-all ${viewMode === 'gallery' ? 'bg-white text-black border-white' : 'text-white border-white/20 hover:border-white'}`}
+            title={viewMode === 'feed' ? 'Switch to Gallery' : 'Switch to Feed'}
+          >
+            <ImageIcon size={18} />
+          </button>
+
+          <button 
+            onClick={() => setViewMode(viewMode === 'timeline' ? 'feed' : 'timeline')}
+            className={`w-10 h-10 md:w-12 md:h-12 rounded-full border flex items-center justify-center transition-all ${viewMode === 'timeline' ? 'bg-white text-black border-white' : 'text-white border-white/20 hover:border-white'}`}
+            title="Timeline View"
+          >
+            <Calendar size={18} />
+          </button>
+
+          <button
+            onClick={() => setSubscribeUploads(prev => !prev)}
+            className={`w-10 h-10 md:w-12 md:h-12 rounded-full border flex items-center justify-center transition-all ${subscribeUploads ? 'bg-white text-black border-white' : 'text-white border-white/20 hover:border-white'}`}
+            title={subscribeUploads ? 'Upload notifications on' : 'Subscribe to upload notifications'}
+          >
+            <Bell size={18} />
+          </button>
+
+          <button
+            onClick={() => setIsProfileModalOpen(true)}
+            className="w-10 h-10 md:w-12 md:h-12 rounded-full border border-white/20 flex items-center justify-center overflow-hidden hover:border-white transition-all"
+            title="Profile"
+          >
+            <img src={currentUser.avatar} alt={currentUser.name} className="w-full h-full object-cover" />
+          </button>
+
+          <button 
+            onClick={handleLogout}
+            className="w-10 h-10 md:w-12 md:h-12 rounded-full border border-white/20 flex items-center justify-center text-white/40 hover:text-red-500 hover:border-red-500 transition-all md:mt-auto"
+            title="Sign Out"
+          >
+            <LogOut size={18} />
+          </button>
+        </div>
+      </div>
+
+      {/* Search & Filter Bar Overlay */}
+      <AnimatePresence>
+
+      {/* Profile Modal */}
+      <AnimatePresence>
+        {isProfileModalOpen && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-[105] bg-black/90 backdrop-blur-xl flex items-center justify-center p-4"
+          >
+            <motion.div
+              initial={{ scale: 0.95, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.95, opacity: 0 }}
+              className="bg-black w-full max-w-xl border border-white/10 rounded-[28px] shadow-2xl overflow-hidden"
+            >
+              <div className="flex items-center justify-between p-6 border-b border-white/10">
+                <div>
+                  <h2 className="text-white text-2xl md:text-3xl font-light tracking-tighter italic serif">Profile</h2>
+                  <p className="text-white/40 text-[10px] uppercase tracking-[0.2em] font-bold mt-1">Manage your account</p>
+                </div>
+                <button
+                  onClick={() => setIsProfileModalOpen(false)}
+                  className="w-10 h-10 rounded-full border border-white/10 flex items-center justify-center text-white/40 hover:text-white hover:border-white transition-all"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+
+              <div className="p-6 md:p-8 space-y-8">
+                <div className="flex items-center gap-5">
+                  <button
+                    type="button"
+                    onClick={() => profileFileInputRef.current?.click()}
+                    className="w-20 h-20 rounded-full overflow-hidden border border-white/20 hover:border-white transition-all flex items-center justify-center"
+                    title="Upload profile picture"
+                  >
+                    <img src={currentUser.avatar} alt={currentUser.name} className="w-full h-full object-cover" />
+                  </button>
+                  <div>
+                    <p className="text-white text-lg font-medium tracking-tight">@{currentUser.name}</p>
+                    <button
+                      type="button"
+                      onClick={() => profileFileInputRef.current?.click()}
+                      className="text-emerald-400 text-[10px] uppercase tracking-[0.2em] font-bold mt-1 hover:text-emerald-300"
+                    >
+                      Change Profile Picture
+                    </button>
+                    <input
+                      ref={profileFileInputRef}
+                      type="file"
+                      accept="image/*"
+                      className="hidden"
+                      onChange={handleProfileImageChange}
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3 md:gap-4">
+                  <div className="rounded-2xl border border-white/10 bg-white/5 p-4">
+                    <p className="text-white/40 text-[10px] uppercase tracking-[0.2em] font-bold">Total Uploads</p>
+                    <p className="text-white text-3xl font-light mt-2">{myMoments.length}</p>
+                  </div>
+                  <div className="rounded-2xl border border-white/10 bg-white/5 p-4">
+                    <p className="text-white/40 text-[10px] uppercase tracking-[0.2em] font-bold">Videos</p>
+                    <p className="text-white text-3xl font-light mt-2">{uploadedVideosCount}</p>
+                  </div>
+                  <div className="rounded-2xl border border-white/10 bg-white/5 p-4">
+                    <p className="text-white/40 text-[10px] uppercase tracking-[0.2em] font-bold">Images</p>
+                    <p className="text-white text-3xl font-light mt-2">{uploadedImagesCount}</p>
+                  </div>
+                  <div className="rounded-2xl border border-white/10 bg-white/5 p-4">
+                    <p className="text-white/40 text-[10px] uppercase tracking-[0.2em] font-bold">Total Likes</p>
+                    <p className="text-white text-3xl font-light mt-2">{totalLikesReceived}</p>
+                  </div>
+                </div>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+        {isSearchOpen && (
+          <motion.div 
+            initial={{ opacity: 0, y: -20 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -20 }}
+            className="fixed top-0 left-0 md:left-20 right-0 z-[60] p-4 md:p-6 flex flex-col items-center gap-4 pointer-events-none"
+          >
+            <div className="w-full max-w-2xl bg-black/80 backdrop-blur-2xl border border-white/10 rounded-full px-6 md:px-8 py-3 md:py-4 flex items-center gap-3 md:gap-4 pointer-events-auto shadow-2xl">
+              <Search size={18} className="text-white/40" />
+              <input 
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search moments..."
+                className="flex-1 bg-transparent border-none text-white text-base md:text-lg font-light placeholder:text-white/10 focus:outline-none"
+                autoFocus
+              />
+              {searchQuery && (
+                <button onClick={() => setSearchQuery('')} className="text-white/40 hover:text-white">
+                  <X size={16} />
+                </button>
+              )}
+            </div>
+
+            <div className="flex gap-2 pointer-events-auto">
+              {(['all', 'video', 'image'] as const).map((type) => (
+                <button
+                  key={type}
+                  onClick={() => setFilterType(type)}
+                  className={`px-6 py-2 rounded-full text-[10px] uppercase tracking-widest font-bold transition-all ${filterType === type ? 'bg-white text-black' : 'bg-black/40 text-white/40 border border-white/10 hover:text-white'}`}
+                >
+                  {type}
+                </button>
+              ))}
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Upload Notification Toast */}
+      <AnimatePresence>
+        {uploadNotice && (
+          <motion.div 
+            initial={{ opacity: 0, y: 20 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: 20 }}
+            className="fixed bottom-12 left-24 z-[110] bg-white text-black px-6 py-3 rounded-full font-bold text-sm shadow-2xl"
+          >
+            {uploadNotice}
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Main Content Area */}
+      <div className="order-1 md:order-2 flex-1 flex h-full relative overflow-hidden">
+        {/* Video Feed / Gallery / Timeline */}
+        <div className="flex-1 h-full relative">
+          {viewMode === 'feed' ? (
+            <div 
+              ref={containerRef}
+              className="h-full w-full overflow-y-scroll snap-y snap-mandatory no-scrollbar"
+            >
+              {filteredMoments.length > 0 ? (
+                filteredMoments.map((moment, index) => (
+                  <div key={moment.id} className="h-full w-full snap-start">
+                    <MomentCard 
+                      moment={moment} 
+                      isActive={index === activeVideoIndex} 
+                      currentUserName={currentUser.name}
+                      onDelete={(id) => {
+                        setUploadedMoments(prev => prev.filter(m => m.id !== id));
+                      }}
+                    />
+                  </div>
+                ))
+              ) : (
+                <div className="h-full w-full flex flex-col items-center justify-center text-white p-6 md:p-12 text-center bg-zinc-950">
+                  <motion.div 
+                    initial={{ opacity: 0, scale: 0.9 }}
+                    animate={{ opacity: 1, scale: 1 }}
+                    className="max-w-md"
+                  >
+                    <h1 className="text-5xl md:text-7xl font-light tracking-tighter italic serif mb-6 md:mb-8">
+                      {searchQuery ? 'No matches found.' : 'No moments captured yet.'}
+                    </h1>
+                    <p className="text-white/40 text-base md:text-lg mb-8 md:mb-12 font-light">
+                      {searchQuery ? `Try searching for something else or clear the filter.` : 'Share your first outing to begin your editorial feed.'}
+                    </p>
+                    {!searchQuery && (
+                      <button 
+                        onClick={() => {
+                          setDateInputMode('manual');
+                          setUploadDate(todayString());
+                          setIsUploadModalOpen(true);
+                        }}
+                        className="group flex items-center gap-4 text-white font-bold text-lg md:text-xl mx-auto"
+                      >
+                        <span className="w-12 h-12 md:w-16 md:h-16 rounded-full border border-white/20 flex items-center justify-center group-hover:bg-white group-hover:text-black transition-all">
+                          <Upload size={20} />
+                        </span>
+                        Upload Moment
+                      </button>
+                    )}
+                  </motion.div>
+                </div>
+              )}
+
+              {filteredMoments.length > 1 && (
+                <div className="pointer-events-none absolute right-4 md:right-8 top-1/2 -translate-y-1/2 z-40 flex flex-col gap-3">
+                  <button
+                    type="button"
+                    onClick={() => scrollToFeedIndex(activeVideoIndex - 1)}
+                    disabled={activeVideoIndex <= 0}
+                    className="pointer-events-auto w-11 h-11 rounded-full border border-white/20 bg-black/50 backdrop-blur-md text-white flex items-center justify-center disabled:opacity-30"
+                    title="Previous"
+                  >
+                    <ChevronUp size={18} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => scrollToFeedIndex(activeVideoIndex + 1)}
+                    disabled={activeVideoIndex >= filteredMoments.length - 1}
+                    className="pointer-events-auto w-11 h-11 rounded-full border border-white/20 bg-black/50 backdrop-blur-md text-white flex items-center justify-center disabled:opacity-30"
+                    title="Next"
+                  >
+                    <ChevronDown size={18} />
+                  </button>
+                </div>
+              )}
+            </div>
+          ) : viewMode === 'gallery' ? (
+            <div className="h-full w-full overflow-y-auto p-4 md:p-10 bg-zinc-950 no-scrollbar">
+              <div className="max-w-7xl mx-auto">
+                <div className="flex items-center justify-between mb-12">
+                  <h1 className="text-white text-4xl md:text-6xl font-light tracking-tighter italic serif">Gallery</h1>
+                  <button 
+                    onClick={() => setViewMode('feed')}
+                    className="text-white/40 hover:text-white text-[10px] uppercase tracking-[0.2em] font-bold border border-white/10 px-6 py-3 rounded-full transition-all"
+                  >
+                    Back to Feed
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 mb-6">
+                  {(['all', 'video', 'image'] as const).map((mediaType) => (
+                    <button
+                      key={mediaType}
+                      onClick={() => setGalleryMediaFilter(mediaType)}
+                      className={`px-4 py-2 rounded-full text-[10px] uppercase tracking-widest font-bold transition-all ${galleryMediaFilter === mediaType ? 'bg-white text-black' : 'bg-black/40 text-white/40 border border-white/10 hover:text-white'}`}
+                    >
+                      {mediaType}
+                    </button>
+                  ))}
+
+                  {(['date', 'location'] as const).map((sortBy) => (
+                    <button
+                      key={sortBy}
+                      onClick={() => setGallerySortBy(sortBy)}
+                      className={`px-4 py-2 rounded-full text-[10px] uppercase tracking-widest font-bold transition-all ${gallerySortBy === sortBy ? 'bg-emerald-400 text-black' : 'bg-black/40 text-white/40 border border-white/10 hover:text-white'}`}
+                    >
+                      Sort: {sortBy}
+                    </button>
+                  ))}
+                </div>
+
+                {gallerySortBy === 'location' ? (
+                  <div className="space-y-10">
+                    {Object.entries(galleryLocationGroups).map(([location, moments], groupIndex) => (
+                      <div key={location}>
+                        <h2 className="text-white/60 text-xs md:text-sm uppercase tracking-[0.25em] font-bold mb-4">{location}</h2>
+                        <div className="grid grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 md:gap-8">
+                          {moments.map((moment, index) => (
+                            <motion.div
+                              key={moment.id}
+                              initial={{ opacity: 0, y: 20 }}
+                              animate={{ opacity: 1, y: 0 }}
+                              transition={{ delay: (groupIndex * 0.04) + (index * 0.03) }}
+                              onClick={() => {
+                                const feedIndex = filteredMoments.findIndex((m) => m.id === moment.id);
+                                if (feedIndex < 0) return;
+                                setViewMode('feed');
+                                scrollToFeedIndex(feedIndex);
+                              }}
+                              className="aspect-[3/4] relative rounded-3xl overflow-hidden cursor-pointer group"
+                            >
+                              {moment.type === 'video' ? (
+                                <video src={moment.url} className="w-full h-full object-cover" muted />
+                              ) : (
+                                <img src={moment.url} className="w-full h-full object-cover transition-transform duration-700 group-hover:scale-110" referrerPolicy="no-referrer" />
+                              )}
+                              <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex flex-col justify-end p-6">
+                                <p className="text-white text-xs font-bold uppercase tracking-widest mb-1">@{moment.user.name}</p>
+                                <p className="text-white/60 text-[10px] line-clamp-2">{moment.description}</p>
+                              </div>
+                              {moment.type === 'video' && (
+                                <div className="absolute top-4 right-4 w-8 h-8 rounded-full bg-black/50 backdrop-blur-md flex items-center justify-center">
+                                  <VideoIcon size={14} className="text-white" />
+                                </div>
+                              )}
+                            </motion.div>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 md:gap-8">
+                    {galleryMoments.map((moment, index) => (
+                      <motion.div
+                        key={moment.id}
+                        initial={{ opacity: 0, y: 20 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        transition={{ delay: index * 0.05 }}
+                        onClick={() => {
+                          const feedIndex = filteredMoments.findIndex((m) => m.id === moment.id);
+                          if (feedIndex < 0) return;
+                          setViewMode('feed');
+                          scrollToFeedIndex(feedIndex);
+                        }}
+                        className="aspect-[3/4] relative rounded-3xl overflow-hidden cursor-pointer group"
+                      >
+                        {moment.type === 'video' ? (
+                          <video src={moment.url} className="w-full h-full object-cover" muted />
+                        ) : (
+                          <img src={moment.url} className="w-full h-full object-cover transition-transform duration-700 group-hover:scale-110" referrerPolicy="no-referrer" />
+                        )}
+                        <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex flex-col justify-end p-6">
+                          <p className="text-white text-xs font-bold uppercase tracking-widest mb-1">@{moment.user.name}</p>
+                          <p className="text-white/60 text-[10px] line-clamp-2">{moment.description}</p>
+                        </div>
+                        {moment.type === 'video' && (
+                          <div className="absolute top-4 right-4 w-8 h-8 rounded-full bg-black/50 backdrop-blur-md flex items-center justify-center">
+                            <VideoIcon size={14} className="text-white" />
+                          </div>
+                        )}
+                      </motion.div>
+                    ))}
+                  </div>
+                )}
+            </div>
+          </div>
+          ) : (
+            <div className="h-full w-full overflow-y-auto p-4 md:p-10 bg-zinc-950 no-scrollbar">
+              <div className="max-w-4xl mx-auto">
+                <div className="flex items-center justify-between mb-12">
+                  <h1 className="text-white text-4xl md:text-6xl font-light tracking-tighter italic serif">Timeline</h1>
+                  <button 
+                    onClick={() => setViewMode('feed')}
+                    className="text-white/40 hover:text-white text-[10px] uppercase tracking-[0.2em] font-bold border border-white/10 px-6 py-3 rounded-full transition-all"
+                  >
+                    Back to Feed
+                  </button>
+                </div>
+                
+                <div className="space-y-16">
+                  {Object.entries(
+                    filteredMoments.reduce((acc, moment) => {
+                      const dateKey = new Date(moment.createdAt).toISOString().slice(0, 10);
+                      if (!acc[dateKey]) acc[dateKey] = [];
+                      acc[dateKey].push(moment);
+                      return acc;
+                    }, {} as Record<string, Moment[]>)
+                  ).sort((a, b) => new Date(b[0]).getTime() - new Date(a[0]).getTime()).map(([dateKey, moments]: [string, any], dateIndex) => (
+                    <div key={dateKey} className="relative pl-8 md:pl-12 border-l border-white/10">
+                      <div className="absolute left-[-5px] top-0 w-[9px] h-[9px] rounded-full bg-emerald-400 shadow-[0_0_10px_rgba(52,211,153,0.5)]" />
+                      
+                      <h2 className="text-white/40 text-[10px] uppercase tracking-[0.3em] font-bold mb-6">
+                        {new Date(`${dateKey}T12:00:00`).toLocaleDateString('en-US', {
+                          month: 'long',
+                          day: 'numeric',
+                          year: 'numeric',
+                        })}
+                      </h2>
+                      
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-6">
+                        {(moments as Moment[]).map((moment, mIndex) => (
+                          <motion.div
+                            key={moment.id}
+                            initial={{ opacity: 0, x: -20 }}
+                            animate={{ opacity: 1, x: 0 }}
+                            transition={{ delay: (dateIndex * 0.1) + (mIndex * 0.05) }}
+                            onClick={() => {
+                              const globalIndex = filteredMoments.findIndex(m => m.id === moment.id);
+                              setViewMode('feed');
+                              setActiveVideoIndex(globalIndex);
+                              setTimeout(() => {
+                                if (containerRef.current) {
+                                  containerRef.current.scrollTo({
+                                    top: globalIndex * containerRef.current.clientHeight,
+                                    behavior: 'smooth'
+                                  });
+                                }
+                              }, 100);
+                            }}
+                            className="bg-white/5 rounded-3xl overflow-hidden border border-white/5 hover:border-white/20 transition-all cursor-pointer group"
+                          >
+                            <div className="aspect-video relative overflow-hidden">
+                              {moment.type === 'video' ? (
+                                <video src={moment.url} className="w-full h-full object-cover" muted />
+                              ) : (
+                                <img src={moment.url} className="w-full h-full object-cover transition-transform duration-700 group-hover:scale-110" referrerPolicy="no-referrer" />
+                              )}
+                              <div className="absolute top-4 right-4 px-3 py-1 rounded-full bg-black/50 backdrop-blur-md text-[8px] text-white uppercase tracking-widest font-bold">
+                                {moment.type}
+                              </div>
+                            </div>
+                            <div className="p-6">
+                              <div className="flex items-center gap-2 mb-3">
+                                <img src={moment.user.avatar} className="w-5 h-5 rounded-full border border-white/10" referrerPolicy="no-referrer" />
+                                <span className="text-white/60 text-[10px] font-bold uppercase tracking-widest">@{moment.user.name}</span>
+                              </div>
+                              <p className="text-white text-sm font-light line-clamp-2 mb-4">{moment.description}</p>
+                              <div className="flex items-center gap-2 text-white/20 text-[10px] uppercase tracking-widest font-bold">
+                                <MapPinIcon size={12} className="text-emerald-400" />
+                                {moment.location}
+                              </div>
+                            </div>
+                          </motion.div>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Chat Panel */}
+        <AnimatePresence>
+          {isChatOpen && (
+            <motion.div 
+              initial={{ x: '100%' }}
+              animate={{ x: 0 }}
+              exit={{ x: '100%' }}
+              transition={{ type: 'spring', damping: 25, stiffness: 200 }}
+              className="absolute md:relative inset-0 md:inset-auto md:w-full md:max-w-md h-full z-[70] md:z-40"
+            >
+              <div className="h-full relative">
+                <Chat currentUser={currentUser} />
+                {/* Mobile Close Chat Button */}
+                <button 
+                  onClick={() => setIsChatOpen(false)}
+                  className="md:hidden absolute top-6 right-6 w-10 h-10 rounded-full bg-black/50 backdrop-blur-md border border-white/10 flex items-center justify-center text-white"
+                >
+                  <X size={20} />
+                </button>
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+      </div>
+
+      {/* Upload Modal */}
+      <AnimatePresence>
+        {isUploadModalOpen && (
+          <motion.div 
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-[100] bg-black/90 backdrop-blur-xl flex items-center justify-center p-4"
+          >
+            <motion.div 
+              initial={{ scale: 0.95, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.95, opacity: 0 }}
+              className="bg-black w-full max-w-2xl h-full md:h-auto md:rounded-[40px] overflow-y-auto md:overflow-hidden border-0 md:border md:border-white/10 shadow-2xl"
+            >
+              <div className="flex items-center justify-between p-6 md:p-10 border-b border-white/5">
+                <div className="flex flex-col">
+                  <h2 className="text-white font-light text-3xl md:text-4xl tracking-tighter italic serif">New Moment</h2>
+                  <div className="flex gap-4 mt-4">
+                    <button 
+                      type="button"
+                      onClick={() => { setUploadType('video'); setUploadFiles([]); }}
+                      className={`flex items-center gap-2 px-4 py-2 rounded-full text-[10px] uppercase tracking-widest font-bold transition-all ${uploadType === 'video' ? 'bg-white text-black' : 'text-white/40 hover:text-white border border-white/10'}`}
+                    >
+                      <VideoIcon size={14} />
+                      Video
+                    </button>
+                    <button 
+                      type="button"
+                      onClick={() => { setUploadType('image'); setUploadFiles([]); }}
+                      className={`flex items-center gap-2 px-4 py-2 rounded-full text-[10px] uppercase tracking-widest font-bold transition-all ${uploadType === 'image' ? 'bg-white text-black' : 'text-white/40 hover:text-white border border-white/10'}`}
+                    >
+                      <ImageIcon size={14} />
+                      Image
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => { setUploadType('mixed'); setUploadFiles([]); }}
+                      className={`flex items-center gap-2 px-4 py-2 rounded-full text-[10px] uppercase tracking-widest font-bold transition-all ${uploadType === 'mixed' ? 'bg-white text-black' : 'text-white/40 hover:text-white border border-white/10'}`}
+                    >
+                      <Upload size={14} />
+                      Event
+                    </button>
+                  </div>
+                </div>
+                <button 
+                  onClick={() => setIsUploadModalOpen(false)}
+                  className="w-10 h-10 md:w-12 md:h-12 rounded-full border border-white/10 flex items-center justify-center text-white/40 hover:text-white hover:border-white transition-all"
+                >
+                  <X size={20} md:size={24} />
+                </button>
+              </div>
+
+              <form onSubmit={handleUploadSubmit} className="p-6 md:p-10 grid grid-cols-1 md:grid-cols-2 gap-6 md:gap-10">
+                <div 
+                  onClick={() => fileInputRef.current?.click()}
+                  className="aspect-video md:aspect-[3/4] border border-white/10 rounded-[24px] md:rounded-[32px] flex flex-col items-center justify-center gap-4 md:gap-6 cursor-pointer hover:bg-white/5 transition-all group"
+                >
+                  <input 
+                    type="file" 
+                    ref={fileInputRef} 
+                    onChange={handleFileChange} 
+                    accept={uploadType === 'video' ? 'video/*' : uploadType === 'image' ? 'image/*' : 'video/*,image/*'}
+                    multiple
+                    className="hidden" 
+                  />
+                  {uploadFiles.length > 0 ? (
+                    <div className="text-center p-4">
+                      <div className="text-emerald-400 font-bold text-lg md:text-xl mb-1 md:mb-2">Ready to Post</div>
+                      <div className="text-white/40 text-xs md:text-sm truncate max-w-[220px]">
+                        {uploadFiles.length} file{uploadFiles.length > 1 ? 's' : ''} selected
+                      </div>
+                      <div className="text-white/20 text-[10px] mt-1 truncate max-w-[220px]">{uploadFiles[0].name}</div>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="w-14 h-14 md:w-20 md:h-20 rounded-full border border-white/10 flex items-center justify-center group-hover:scale-110 transition-transform">
+                        {uploadType === 'video' ? <VideoIcon size={24} className="text-white/40" /> : uploadType === 'image' ? <ImageIcon size={24} className="text-white/40" /> : <Upload size={24} className="text-white/40" />}
+                      </div>
+                      <div className="text-white/40 text-[10px] md:text-sm font-medium uppercase tracking-widest">
+                        {uploadType === 'mixed' ? 'Select Images/Videos' : `Select ${uploadType}`}
+                      </div>
+                    </>
+                  )}
+                </div>
+
+                <div className="flex flex-col justify-between py-2 md:py-4">
+                  <div className="space-y-6 md:space-y-8">
+                    <div>
+                      <label className="text-white/20 text-[10px] uppercase font-bold tracking-[0.2em] block mb-2 md:mb-4">The Story</label>
+                      <textarea 
+                        value={uploadDescription}
+                        onChange={(e) => setUploadDescription(e.target.value)}
+                        placeholder="What happened?"
+                        className="w-full bg-transparent border-b border-white/10 py-2 md:py-4 text-xl md:text-2xl font-light placeholder:text-white/10 focus:outline-none focus:border-white transition-colors resize-none h-24 md:h-32"
+                        required
+                      />
+                    </div>
+
+                    <div>
+                      <div className="flex items-center justify-between mb-2 md:mb-4">
+                        <label className="text-white/20 text-[10px] uppercase font-bold tracking-[0.2em]">Date</label>
+                        <div className="flex gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setDateInputMode('auto')}
+                            className={`px-3 py-1 rounded-full text-[9px] uppercase tracking-widest font-bold ${dateInputMode === 'auto' ? 'bg-white text-black' : 'text-white/40 border border-white/10 hover:text-white'}`}
+                          >
+                            Auto
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setDateInputMode('manual')}
+                            className={`px-3 py-1 rounded-full text-[9px] uppercase tracking-widest font-bold ${dateInputMode === 'manual' ? 'bg-white text-black' : 'text-white/40 border border-white/10 hover:text-white'}`}
+                          >
+                            Manual
+                          </button>
+                        </div>
+                      </div>
+
+                      {dateInputMode === 'manual' ? (
+                        <input
+                          type="date"
+                          value={uploadDate}
+                          onChange={(e) => setUploadDate(e.target.value)}
+                          className="w-full bg-transparent border-b border-white/10 py-2 md:py-4 text-white text-base md:text-lg font-light focus:outline-none focus:border-white transition-colors"
+                          required
+                        />
+                      ) : (
+                        <div className="w-full border-b border-white/10 py-2 md:py-4 text-white/50 text-sm">
+                          {uploadFiles.length > 0
+                            ? `Using file metadata: ${new Date(uploadFiles[0].lastModified).toLocaleDateString('en-US', {
+                                month: 'long',
+                                day: 'numeric',
+                                year: 'numeric',
+                              })}`
+                            : 'Select file(s) to auto-extract date from media metadata.'}
+                        </div>
+                      )}
+                    </div>
+
+                    <div>
+                      <label className="text-white/20 text-[10px] uppercase font-bold tracking-[0.2em] block mb-2 md:mb-4">Location (Optional)</label>
+                      <div className="relative">
+                        <MapPinIcon size={16} className="absolute left-0 top-1/2 -translate-y-1/2 text-emerald-400" />
+                        <input
+                          type="text"
+                          value={uploadLocation}
+                          onChange={(e) => setUploadLocation(e.target.value)}
+                          placeholder="Where was this event?"
+                          className="w-full bg-transparent border-b border-white/10 py-2 md:py-4 pl-6 md:pl-8 text-white text-base md:text-lg font-light placeholder:text-white/10 focus:outline-none focus:border-white transition-colors"
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="space-y-4">
+                    {isUploading && (
+                      <div className="space-y-2">
+                        <div className="flex justify-between items-center text-[10px] uppercase tracking-widest font-bold">
+                          <span className="text-white/40">Uploading...</span>
+                          <span className="text-emerald-400">{uploadProgress}%</span>
+                        </div>
+                        <div className="h-1 w-full bg-white/5 rounded-full overflow-hidden">
+                          <motion.div 
+                            className="h-full bg-emerald-400"
+                            initial={{ width: 0 }}
+                            animate={{ width: `${uploadProgress}%` }}
+                            transition={{ type: "spring", bounce: 0, duration: 0.3 }}
+                          />
+                        </div>
+                      </div>
+                    )}
+
+                    <button 
+                      type="submit"
+                      disabled={uploadFiles.length === 0 || isUploading || (dateInputMode === 'manual' && !uploadDate)}
+                      className="w-full bg-white text-black py-4 md:py-6 rounded-full font-bold text-base md:text-lg hover:scale-[1.02] active:scale-[0.98] transition-all disabled:opacity-20 disabled:cursor-not-allowed mt-2 md:mt-4 flex items-center justify-center gap-3"
+                    >
+                      {isUploading ? (
+                        <>
+                          <div className="w-4 h-4 md:w-5 md:h-5 border-2 border-black/20 border-t-black rounded-full animate-spin" />
+                          Publishing...
+                        </>
+                      ) : 'Publish Moment'}
+                    </button>
+                  </div>
+                </div>
+              </form>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
+  );
+}
