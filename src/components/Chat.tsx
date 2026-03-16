@@ -2,7 +2,6 @@ import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { Send, User, Image as ImageIcon, ChevronDown } from 'lucide-react';
 import { ChatMessage, User as UserType } from '../types';
 import { motion, AnimatePresence } from 'motion/react';
-import { upload as blobUpload } from '@vercel/blob/client';
 
 const CHAT_CACHE_KEY = 'moments_chat_cache';
 
@@ -217,17 +216,25 @@ export const Chat: React.FC<ChatProps> = ({ currentUser }) => {
 
     setIsUploadingMedia(true);
     try {
-      const pathnameSafe = file.name.replace(/[^a-zA-Z0-9._-]/g, '-');
-      const blob = await blobUpload(`chat/${Date.now()}-${pathnameSafe}`, file, {
-        access: 'private',
-        contentType: file.type || undefined,
-        handleUploadUrl: '/api/client-upload',
-        multipart: true,
+      const formData = new FormData();
+      formData.append('file', file);
+      formData.append('folder', 'chat');
+
+      const uploadRes = await fetch('/api/upload', {
+        method: 'POST',
+        body: formData,
       });
 
-      const mediaUrl = blob.url.includes('.private.blob.vercel-storage.com')
-        ? `/api/blob?url=${encodeURIComponent(blob.url)}`
-        : blob.url;
+      if (!uploadRes.ok) {
+        const errText = await uploadRes.text();
+        throw new Error(`Upload failed (${uploadRes.status}): ${errText}`);
+      }
+
+      const uploadJson = await uploadRes.json();
+      const mediaUrl = String(uploadJson.url || '');
+      if (!mediaUrl) {
+        throw new Error('Upload response did not include a media URL.');
+      }
 
       const mediaMessage: ChatMessage = {
         id: `${Date.now()}-media`,
