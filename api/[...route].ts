@@ -3,6 +3,7 @@ import path from 'path';
 import { Readable } from 'stream';
 import multer from 'multer';
 import { get, put } from '@vercel/blob';
+import { handleUpload } from '@vercel/blob/client';
 
 const upload = multer({ storage: multer.memoryStorage() });
 
@@ -159,6 +160,24 @@ export default async function handler(req: any, res: any) {
       const moments = await readBlobJsonArray(DATA_MOMENTS);
       await writeBlobJsonArray(DATA_MOMENTS, [newMoment, ...moments]);
       return json(res, 200, { success: true });
+    }
+
+    if (method === 'POST' && pathname === '/api/client-upload') {
+      const body = await parseBody(req);
+      const result = await handleUpload({
+        token: process.env.BLOB_READ_WRITE_TOKEN,
+        request: req,
+        body,
+        onBeforeGenerateToken: async () => ({
+          allowedContentTypes: ['video/*', 'image/*'],
+          maximumSizeInBytes: 1024 * 1024 * 1024,
+        }),
+        onUploadCompleted: async () => {
+          // Upload completion webhook is optional for this app.
+        },
+      });
+
+      return json(res, 200, result);
     }
 
     if (method === 'POST' && pathname === '/api/upload') {
