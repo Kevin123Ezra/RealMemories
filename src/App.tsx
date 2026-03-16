@@ -5,6 +5,7 @@ import { LoginPage } from './components/LoginPage';
 import { Search, PlusSquare, X, Upload, MapPin as MapPinIcon, MessageSquare, LogOut, Image as ImageIcon, Video as VideoIcon, Calendar, Bell, ChevronUp, ChevronDown } from 'lucide-react';
 import { Moment, User } from './types';
 import { motion, AnimatePresence } from 'motion/react';
+import { upload as blobUpload } from '@vercel/blob/client';
 
 const PROFILE_OVERRIDES_KEY = 'moments_profile_overrides';
 const SEEN_IDS_KEY = (userName: string) => `moments_seen_ids_${userName.toLowerCase()}`;
@@ -261,41 +262,22 @@ export default function App() {
 
       for (let i = 0; i < uploadFiles.length; i += 1) {
         const file = uploadFiles[i];
-        const formData = new FormData();
-        formData.append('file', file);
-
-        const url = await new Promise<string>((resolve, reject) => {
-          const xhr = new XMLHttpRequest();
-          xhr.open('POST', '/api/upload');
-
-          xhr.upload.onprogress = (event) => {
-            if (event.lengthComputable) {
-              const fileProgress = (event.loaded / event.total) * 100;
-              const overallProgress = ((i + fileProgress / 100) / uploadFiles.length) * 100;
-              setUploadProgress(Math.round(overallProgress));
-            }
-          };
-
-          xhr.onload = () => {
-            if (xhr.status >= 200 && xhr.status < 300) {
-              try {
-                const response = JSON.parse(xhr.responseText);
-                resolve(response.url);
-              } catch {
-                reject(new Error('Failed to parse upload response'));
-              }
-            } else {
-              if (xhr.status === 413) {
-                reject(new Error('Upload too large. On Vercel, please keep files under about 4MB per upload.'));
-                return;
-              }
-              reject(new Error('Upload failed'));
-            }
-          };
-
-          xhr.onerror = () => reject(new Error('Network error during upload'));
-          xhr.send(formData);
+        const pathnameSafe = file.name.replace(/[^a-zA-Z0-9._-]/g, '-');
+        const blob = await blobUpload(`moments/${Date.now()}-${pathnameSafe}`, file, {
+          access: 'private',
+          contentType: file.type || undefined,
+          handleUploadUrl: '/api/client-upload',
+          multipart: true,
+          onUploadProgress: (event) => {
+            const fileProgress = event.percentage / 100;
+            const overallProgress = ((i + fileProgress) / uploadFiles.length) * 100;
+            setUploadProgress(Math.round(overallProgress));
+          },
         });
+
+        const url = blob.url.includes('.private.blob.vercel-storage.com')
+          ? `/api/blob?url=${encodeURIComponent(blob.url)}`
+          : blob.url;
 
         const fileType: Moment['type'] = file.type.startsWith('video/') ? 'video' : 'image';
         const newMoment: Moment = {

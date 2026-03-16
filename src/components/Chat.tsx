@@ -2,6 +2,7 @@ import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { Send, User, Image as ImageIcon, ChevronDown } from 'lucide-react';
 import { ChatMessage, User as UserType } from '../types';
 import { motion, AnimatePresence } from 'motion/react';
+import { upload as blobUpload } from '@vercel/blob/client';
 
 const CHAT_CACHE_KEY = 'moments_chat_cache';
 
@@ -216,21 +217,22 @@ export const Chat: React.FC<ChatProps> = ({ currentUser }) => {
 
     setIsUploadingMedia(true);
     try {
-      const formData = new FormData();
-      formData.append('file', file);
-
-      const response = await fetch('/api/upload', {
-        method: 'POST',
-        body: formData,
+      const pathnameSafe = file.name.replace(/[^a-zA-Z0-9._-]/g, '-');
+      const blob = await blobUpload(`chat/${Date.now()}-${pathnameSafe}`, file, {
+        access: 'private',
+        contentType: file.type || undefined,
+        handleUploadUrl: '/api/client-upload',
+        multipart: true,
       });
 
-      if (!response.ok) throw new Error('Upload failed');
-      const data = await response.json();
+      const mediaUrl = blob.url.includes('.private.blob.vercel-storage.com')
+        ? `/api/blob?url=${encodeURIComponent(blob.url)}`
+        : blob.url;
 
       const mediaMessage: ChatMessage = {
         id: `${Date.now()}-media`,
         type: file.type.startsWith('video/') ? 'video' : 'image',
-        mediaUrl: data.url,
+        mediaUrl,
         text: inputValue.trim() || undefined,
         sender: 'user',
         userName: currentUser.name,
