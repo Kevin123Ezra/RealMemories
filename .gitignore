@@ -1,0 +1,18 @@
+node_modules/
+build/
+dist/
+coverage/
+.DS_Store
+*.log
+.env*
+
+# Runtime data — generated at runtime, not source code
+moments.json
+chat-messages.json
+
+# Uploaded media files — use Vercel Blob in production
+uploads/*
+!uploads/.gitkeep
+
+# TypeScript build cache
+*.tsbuildinfo
