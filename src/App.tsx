@@ -5,7 +5,6 @@ import { LoginPage } from './components/LoginPage';
 import { Search, PlusSquare, X, Upload, MapPin as MapPinIcon, MessageSquare, LogOut, Image as ImageIcon, Video as VideoIcon, Calendar, Bell, ChevronUp, ChevronDown } from 'lucide-react';
 import { Moment, User } from './types';
 import { motion, AnimatePresence } from 'motion/react';
-import { upload as blobUpload } from '@vercel/blob/client';
 
 const PROFILE_OVERRIDES_KEY = 'moments_profile_overrides';
 const SEEN_IDS_KEY = (userName: string) => `moments_seen_ids_${userName.toLowerCase()}`;
@@ -262,22 +261,28 @@ export default function App() {
 
       for (let i = 0; i < uploadFiles.length; i += 1) {
         const file = uploadFiles[i];
-        const pathnameSafe = file.name.replace(/[^a-zA-Z0-9._-]/g, '-');
-        const blob = await blobUpload(`moments/${Date.now()}-${pathnameSafe}`, file, {
-          access: 'private',
-          contentType: file.type || undefined,
-          handleUploadUrl: '/api/client-upload',
-          multipart: true,
-          onUploadProgress: (event) => {
-            const fileProgress = event.percentage / 100;
-            const overallProgress = ((i + fileProgress) / uploadFiles.length) * 100;
-            setUploadProgress(Math.round(overallProgress));
-          },
+        const formData = new FormData();
+        formData.append('file', file);
+        formData.append('folder', 'moments');
+
+        const uploadRes = await fetch('/api/upload', {
+          method: 'POST',
+          body: formData,
         });
 
-        const url = blob.url.includes('.private.blob.vercel-storage.com')
-          ? `/api/blob?url=${encodeURIComponent(blob.url)}`
-          : blob.url;
+        if (!uploadRes.ok) {
+          const errText = await uploadRes.text();
+          throw new Error(`Upload failed (${uploadRes.status}): ${errText}`);
+        }
+
+        const uploadJson = await uploadRes.json();
+        const url = String(uploadJson.url || '');
+        if (!url) {
+          throw new Error('Upload response did not include a media URL.');
+        }
+
+        const overallProgress = ((i + 1) / uploadFiles.length) * 100;
+        setUploadProgress(Math.round(overallProgress));
 
         const fileType: Moment['type'] = file.type.startsWith('video/') ? 'video' : 'image';
         const newMoment: Moment = {

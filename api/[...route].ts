@@ -4,6 +4,7 @@ import { Readable } from 'stream';
 import multer from 'multer';
 import { get, head, put } from '@vercel/blob';
 import { handleUpload } from '@vercel/blob/client';
+import { createClient } from '@supabase/supabase-js';
 
 const upload = multer({ storage: multer.memoryStorage() });
 
@@ -11,6 +12,15 @@ const DATA_MOMENTS = 'data/moments.json';
 const DATA_CHAT = 'data/chat-messages.json';
 const UPLOADS_DIR = path.join(process.cwd(), 'uploads');
 const BLOB_ACCESS = process.env.BLOB_ACCESS === 'private' ? 'private' : 'public';
+const SUPABASE_URL = process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL || '';
+const SUPABASE_SERVICE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_KEY || '';
+const SUPABASE_BUCKET = process.env.SUPABASE_STORAGE_BUCKET || 'media';
+const HAS_SUPABASE_STORAGE = !!SUPABASE_URL && !!SUPABASE_SERVICE_KEY;
+const supabase = HAS_SUPABASE_STORAGE
+  ? createClient(SUPABASE_URL, SUPABASE_SERVICE_KEY, {
+      auth: { persistSession: false, autoRefreshToken: false },
+    })
+  : null;
 
 const json = (res: any, status: number, payload: any) => {
   res.statusCode = status;
@@ -189,8 +199,36 @@ export default async function handler(req: any, res: any) {
         .basename(req.file.originalname, fileExtension)
         .replace(/[^a-zA-Z0-9-_]/g, '-')
         .slice(0, 60);
-      const blobFileName = `moments/${Date.now()}-${safeBaseName || 'upload'}${fileExtension}`;
+      const requestedFolder = String(req.body?.folder || 'moments').replace(/[^a-zA-Z0-9/_-]/g, '');
+      const folder = requestedFolder ? requestedFolder.replace(/^\/+|\/+$/g, '') : 'moments';
 
+      if (supabase) {
+        const objectPath = `${folder}/${Date.now()}-${safeBaseName || 'upload'}${fileExtension}`;
+        const uploadResult = await supabase.storage
+          .from(SUPABASE_BUCKET)
+          .upload(objectPath, req.file.buffer, {
+            contentType: req.file.mimetype || 'application/octet-stream',
+            upsert: false,
+          });
+
+        if (uploadResult.error) {
+          throw new Error(`Supabase upload failed: ${uploadResult.error.message}`);
+        }
+
+        const { data: publicUrlData } = supabase.storage.from(SUPABASE_BUCKET).getPublicUrl(objectPath);
+        if (!publicUrlData?.publicUrl) {
+          throw new Error('Supabase public URL generation failed. Ensure bucket is public.');
+        }
+
+        return json(res, 200, {
+          url: publicUrlData.publicUrl,
+          provider: 'supabase',
+          path: objectPath,
+          bucket: SUPABASE_BUCKET,
+        });
+      }
+
+      const blobFileName = `${folder}/${Date.now()}-${safeBaseName || 'upload'}${fileExtension}`;
       const blob = await put(blobFileName, req.file.buffer, {
         access: BLOB_ACCESS,
         token: process.env.BLOB_READ_WRITE_TOKEN,
@@ -201,7 +239,7 @@ export default async function handler(req: any, res: any) {
         ? `/api/blob?pathname=${encodeURIComponent(toBlobPathname(blob.url))}`
         : blob.url;
 
-      return json(res, 200, { url: mediaUrl, blobUrl: blob.url });
+      return json(res, 200, { url: mediaUrl, blobUrl: blob.url, provider: 'blob' });
     }
 
     if (method === 'GET' && pathname === '/api/chat/messages') {
