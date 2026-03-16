@@ -291,9 +291,9 @@ export default async function handler(req: any, res: any) {
       const blobPathname = pathnameQuery || toBlobPathname(urlQuery);
       if (!blobPathname) return json(res, 400, { error: 'Invalid blob pathname.' });
 
-      // Fetch blob metadata via head() to get a signed downloadUrl, then
-      // proxy with a plain fetch() so Range/206 responses work correctly.
-      // The SDK's get() only handles 200/304 and throws on 206.
+      // Use head() for metadata, then fetch the private blob URL directly
+      // with the Authorization header that the SDK would use internally.
+      // This approach supports Range/206 natively unlike the SDK's get().
       const metadata = await head(blobPathname, {
         token: process.env.BLOB_READ_WRITE_TOKEN,
       });
@@ -303,7 +303,7 @@ export default async function handler(req: any, res: any) {
         return res.end('Not found');
       }
 
-      // For HEAD requests, return metadata headers only (no body).
+      // HEAD: return metadata headers only, no body.
       if (method === 'HEAD') {
         res.statusCode = 200;
         res.setHeader('Content-Type', metadata.contentType || 'application/octet-stream');
@@ -315,23 +315,25 @@ export default async function handler(req: any, res: any) {
         return res.end();
       }
 
-      // Build forwarded headers for the upstream fetch.
-      const fetchHeaders: Record<string, string> = {};
+      // Build forwarded request headers, including Range for video seeking.
+      const upstreamHeaders: Record<string, string> = {
+        'Authorization': `Bearer ${process.env.BLOB_READ_WRITE_TOKEN}`,
+      };
       const rangeHeader = req.headers.range;
       const ifRangeHeader = req.headers['if-range'];
       const ifNoneMatchHeader = req.headers['if-none-match'];
       if (typeof rangeHeader === 'string' && rangeHeader.trim()) {
-        fetchHeaders['range'] = rangeHeader;
+        upstreamHeaders['range'] = rangeHeader;
       }
       if (typeof ifRangeHeader === 'string' && ifRangeHeader.trim()) {
-        fetchHeaders['if-range'] = ifRangeHeader;
+        upstreamHeaders['if-range'] = ifRangeHeader;
       }
       if (typeof ifNoneMatchHeader === 'string' && ifNoneMatchHeader.trim()) {
-        fetchHeaders['if-none-match'] = ifNoneMatchHeader;
+        upstreamHeaders['if-none-match'] = ifNoneMatchHeader;
       }
 
-      // Direct fetch against the signed downloadUrl; supports 200/206/304.
-      const upstream = await fetch(metadata.downloadUrl, { headers: fetchHeaders });
+      // Fetch the private blob URL directly; supports 200, 206, and 304.
+      const upstream = await fetch(metadata.url, { headers: upstreamHeaders });
 
       const contentLength = upstream.headers.get('content-length');
       const contentRange = upstream.headers.get('content-range');
