@@ -7,6 +7,17 @@ import { Moment, User } from './types';
 import { motion, AnimatePresence } from 'motion/react';
 
 const PROFILE_OVERRIDES_KEY = 'moments_profile_overrides';
+const SEEN_IDS_KEY = (userName: string) => `moments_seen_ids_${userName.toLowerCase()}`;
+
+const shuffleArray = <T,>(arr: T[]): T[] => {
+  const copy = [...arr];
+  for (let i = copy.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy;
+};
+
 const todayString = () => new Date().toISOString().slice(0, 10);
 
 export default function App() {
@@ -35,6 +46,9 @@ export default function App() {
   const containerRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const profileFileInputRef = useRef<HTMLInputElement>(null);
+  const [feedOrder, setFeedOrder] = useState<Moment[]>([]);
+  const [seenIds, setSeenIds] = useState<Set<string>>(new Set());
+  const [feedOrderInitialized, setFeedOrderInitialized] = useState(false);
 
   const getAvatarOverride = (userName: string): string | null => {
     try {
@@ -59,6 +73,15 @@ export default function App() {
   };
 
   const filteredMoments = uploadedMoments.filter(moment => {
+    const matchesSearch = moment.description.toLowerCase().includes(searchQuery.toLowerCase()) ||
+                         moment.location.toLowerCase().includes(searchQuery.toLowerCase());
+    const matchesFilter = filterType === 'all' || moment.type === filterType;
+    return matchesSearch && matchesFilter;
+  });
+
+  // Feed uses a stable randomized order: unseen first (shuffled), then seen (shuffled).
+  // Falls back to uploadedMoments order until feedOrder is initialized.
+  const feedMoments = (feedOrderInitialized ? feedOrder : uploadedMoments).filter(moment => {
     const matchesSearch = moment.description.toLowerCase().includes(searchQuery.toLowerCase()) ||
                          moment.location.toLowerCase().includes(searchQuery.toLowerCase());
     const matchesFilter = filterType === 'all' || moment.type === filterType;
@@ -92,7 +115,7 @@ export default function App() {
 
   const scrollToFeedIndex = (index: number) => {
     if (!containerRef.current) return;
-    const bounded = Math.max(0, Math.min(index, Math.max(0, filteredMoments.length - 1)));
+    const bounded = Math.max(0, Math.min(index, Math.max(0, feedMoments.length - 1)));
     setActiveVideoIndex(bounded);
     containerRef.current.scrollTo({
       top: bounded * containerRef.current.clientHeight,
@@ -150,6 +173,29 @@ export default function App() {
     localStorage.setItem('moments_subscribe_uploads', String(subscribeUploads));
   }, [subscribeUploads]);
 
+  // Initialize randomized feed order once when both user and moments are ready.
+  useEffect(() => {
+    if (!currentUser || uploadedMoments.length === 0 || feedOrderInitialized) return;
+    const seenRaw = localStorage.getItem(SEEN_IDS_KEY(currentUser.name));
+    const seenSet = new Set<string>(seenRaw ? JSON.parse(seenRaw) : []);
+    const unseen = uploadedMoments.filter(m => !seenSet.has(m.id));
+    const seen = uploadedMoments.filter(m => seenSet.has(m.id));
+    setFeedOrder([...shuffleArray(unseen), ...shuffleArray(seen)]);
+    setSeenIds(seenSet);
+    setFeedOrderInitialized(true);
+  }, [currentUser, uploadedMoments, feedOrderInitialized]);
+
+  // Mark moment as seen when it becomes the active card.
+  useEffect(() => {
+    if (!currentUser || feedMoments.length === 0) return;
+    const moment = feedMoments[activeVideoIndex];
+    if (!moment || seenIds.has(moment.id)) return;
+    const newSeenIds = new Set(seenIds);
+    newSeenIds.add(moment.id);
+    setSeenIds(newSeenIds);
+    localStorage.setItem(SEEN_IDS_KEY(currentUser.name), JSON.stringify([...newSeenIds]));
+  }, [activeVideoIndex]); // eslint-disable-line react-hooks/exhaustive-deps
+
   useEffect(() => {
     if (!currentUser || !subscribeUploads) return;
 
@@ -163,6 +209,7 @@ export default function App() {
 
         if (newOnes.length > 0) {
           setUploadedMoments(latest);
+                    setFeedOrder(prev => [...shuffleArray(newOnes), ...prev]);
           const fromOthers = newOnes.filter((m) => m.user.name.toLowerCase() !== currentUser.name.toLowerCase());
           if (fromOthers.length > 0) {
             setUploadNotice(`${fromOthers[0].user.name} uploaded ${fromOthers.length > 1 ? `${fromOthers.length} moments` : 'a new moment'}`);
@@ -182,11 +229,17 @@ export default function App() {
     const userWithOverride = avatarOverride ? { ...user, avatar: avatarOverride } : user;
     setCurrentUser(userWithOverride);
     localStorage.setItem('moments_user', JSON.stringify(userWithOverride));
+    setFeedOrderInitialized(false);
+    setFeedOrder([]);
+    setSeenIds(new Set());
   };
 
   const handleLogout = () => {
     setCurrentUser(null);
     localStorage.removeItem('moments_user');
+    setFeedOrderInitialized(false);
+    setFeedOrder([]);
+    setSeenIds(new Set());
   };
 
   const handleUploadSubmit = async (e: React.FormEvent) => {
@@ -269,6 +322,7 @@ export default function App() {
       }
 
       setUploadedMoments(prev => [...newMoments.reverse(), ...prev]);
+  setFeedOrder(prev => [...[...newMoments], ...prev]);
 
       setIsUploadModalOpen(false);
       setUploadFiles([]);
@@ -550,8 +604,8 @@ export default function App() {
               ref={containerRef}
               className="h-full w-full overflow-y-scroll snap-y snap-mandatory no-scrollbar"
             >
-              {filteredMoments.length > 0 ? (
-                filteredMoments.map((moment, index) => (
+              {feedMoments.length > 0 ? (
+                feedMoments.map((moment, index) => (
                   <div key={moment.id} className="h-full w-full snap-start">
                     <MomentCard 
                       moment={moment} 
@@ -559,6 +613,7 @@ export default function App() {
                       currentUserName={currentUser.name}
                       onDelete={(id) => {
                         setUploadedMoments(prev => prev.filter(m => m.id !== id));
+                        setFeedOrder(prev => prev.filter(m => m.id !== id));
                       }}
                     />
                   </div>
@@ -596,6 +651,7 @@ export default function App() {
               )}
 
               {filteredMoments.length > 1 && (
+                              {feedMoments.length > 1 && (
                 <div className="pointer-events-none absolute right-4 md:right-8 top-1/2 -translate-y-1/2 z-40 flex flex-col gap-3">
                   <button
                     type="button"
@@ -609,7 +665,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => scrollToFeedIndex(activeVideoIndex + 1)}
-                    disabled={activeVideoIndex >= filteredMoments.length - 1}
+                    disabled={activeVideoIndex >= feedMoments.length - 1}
                     className="pointer-events-auto w-11 h-11 rounded-full border border-white/20 bg-black/50 backdrop-blur-md text-white flex items-center justify-center disabled:opacity-30"
                     title="Next"
                   >
@@ -666,7 +722,7 @@ export default function App() {
                               animate={{ opacity: 1, y: 0 }}
                               transition={{ delay: (groupIndex * 0.04) + (index * 0.03) }}
                               onClick={() => {
-                                const feedIndex = filteredMoments.findIndex((m) => m.id === moment.id);
+                                const feedIndex = feedMoments.findIndex((m) => m.id === moment.id);
                                 if (feedIndex < 0) return;
                                 setViewMode('feed');
                                 scrollToFeedIndex(feedIndex);
@@ -702,7 +758,7 @@ export default function App() {
                         animate={{ opacity: 1, y: 0 }}
                         transition={{ delay: index * 0.05 }}
                         onClick={() => {
-                          const feedIndex = filteredMoments.findIndex((m) => m.id === moment.id);
+                          const feedIndex = feedMoments.findIndex((m) => m.id === moment.id);
                           if (feedIndex < 0) return;
                           setViewMode('feed');
                           scrollToFeedIndex(feedIndex);
@@ -770,7 +826,7 @@ export default function App() {
                             animate={{ opacity: 1, x: 0 }}
                             transition={{ delay: (dateIndex * 0.1) + (mIndex * 0.05) }}
                             onClick={() => {
-                              const globalIndex = filteredMoments.findIndex(m => m.id === moment.id);
+                              const globalIndex = feedMoments.findIndex(m => m.id === moment.id);
                               setViewMode('feed');
                               setActiveVideoIndex(globalIndex);
                               setTimeout(() => {
