@@ -4,8 +4,9 @@ import { Server } from 'socket.io';
 import { createServer as createViteServer } from 'vite';
 import path from 'path';
 import fs from 'fs';
+import { Readable } from 'stream';
 import multer from 'multer';
-import { put } from '@vercel/blob';
+import { get, put } from '@vercel/blob';
 
 async function startServer() {
   const app = express();
@@ -21,6 +22,25 @@ async function startServer() {
   const DATA_FILE = path.join(process.cwd(), 'moments.json');
   const CHAT_FILE = path.join(process.cwd(), 'chat-messages.json');
   const UPLOADS_DIR = path.join(process.cwd(), 'uploads');
+  const BLOB_ACCESS_MODE = process.env.BLOB_ACCESS === 'private' ? 'private' : 'public';
+
+  const isPrivateBlobUrl = (value: string) => {
+    try {
+      const parsed = new URL(value);
+      return parsed.hostname.endsWith('.private.blob.vercel-storage.com');
+    } catch {
+      return false;
+    }
+  };
+
+  const toBlobPathname = (value: string) => {
+    try {
+      const parsed = new URL(value);
+      return parsed.pathname.replace(/^\/+/, '');
+    } catch {
+      return '';
+    }
+  };
 
   const readJsonArray = (filePath: string) => {
     try {
@@ -72,6 +92,67 @@ async function startServer() {
   app.use(express.json());
   app.use('/uploads', express.static(UPLOADS_DIR));
 
+  // Proxy private blobs through the backend so browser media elements can load them.
+  app.get('/api/blob', async (req, res) => {
+    if (BLOB_ACCESS_MODE !== 'private') {
+      return res.status(400).json({ error: 'Blob proxy is only needed for private blob mode.' });
+    }
+
+    const pathnameQuery = typeof req.query.pathname === 'string' ? req.query.pathname : '';
+    const urlQuery = typeof req.query.url === 'string' ? req.query.url : '';
+
+    if (!pathnameQuery && !urlQuery) {
+      return res.status(400).json({ error: 'Missing pathname or url query.' });
+    }
+
+    if (urlQuery && !isPrivateBlobUrl(urlQuery)) {
+      return res.status(400).json({ error: 'Only private Vercel Blob URLs are allowed.' });
+    }
+
+    const pathname = pathnameQuery || toBlobPathname(urlQuery);
+    if (!pathname) {
+      return res.status(400).json({ error: 'Invalid blob pathname.' });
+    }
+
+    try {
+      const result = await get(pathname, {
+        access: 'private',
+        token: process.env.BLOB_READ_WRITE_TOKEN,
+        ifNoneMatch: typeof req.headers['if-none-match'] === 'string' ? req.headers['if-none-match'] : undefined,
+      });
+
+      if (!result) {
+        return res.status(404).send('Not found');
+      }
+
+      if (result.statusCode === 304) {
+        res.setHeader('ETag', result.blob.etag);
+        res.setHeader('Cache-Control', 'private, no-cache');
+        return res.status(304).end();
+      }
+
+      if (result.statusCode !== 200 || !result.stream) {
+        return res.status(404).send('Not found');
+      }
+
+      res.setHeader('Content-Type', result.blob.contentType || 'application/octet-stream');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'private, no-cache');
+      res.setHeader('ETag', result.blob.etag);
+
+      const streamMaybeWeb = result.stream as unknown;
+      if (streamMaybeWeb && typeof (streamMaybeWeb as NodeJS.ReadableStream).pipe === 'function') {
+        (streamMaybeWeb as NodeJS.ReadableStream).pipe(res);
+        return;
+      }
+
+      Readable.fromWeb(result.stream as any).pipe(res);
+    } catch (error) {
+      console.error('Failed to stream private blob:', error);
+      return res.status(500).json({ error: 'Failed to load private blob.' });
+    }
+  });
+
   // Persistence: Load Moments
   app.get('/api/moments', (req, res) => {
     try {
@@ -105,12 +186,16 @@ async function startServer() {
 
     try {
       const blob = await put(blobFileName, req.file.buffer, {
-        access: 'public',
+        access: BLOB_ACCESS_MODE,
         token: process.env.BLOB_READ_WRITE_TOKEN,
         contentType: req.file.mimetype,
       });
 
-      return res.json({ url: blob.url });
+      const mediaUrl = BLOB_ACCESS_MODE === 'private'
+        ? `/api/blob?pathname=${encodeURIComponent(toBlobPathname(blob.url))}`
+        : blob.url;
+
+      return res.json({ url: mediaUrl, blobUrl: blob.url });
     } catch (blobError) {
       // Local fallback keeps local development working when Blob token is not configured.
       if (process.env.NODE_ENV === 'production') {
@@ -193,20 +278,20 @@ async function startServer() {
           return res.status(403).json({ error: 'Moments older than 3 days cannot be deleted.' });
         }
 
-        // Delete the actual file
-        // Remove leading slash if present to avoid path.join issues
-        const relativePath = momentToDelete.url.startsWith('/') 
-          ? momentToDelete.url.slice(1) 
-          : momentToDelete.url;
-          
-        const filePath = path.join(process.cwd(), relativePath);
-        console.log(`Deleting file at: ${filePath}`);
-        
-        if (fs.existsSync(filePath)) {
-          try {
-            fs.unlinkSync(filePath);
-          } catch (err) {
-            console.error(`Failed to delete file: ${filePath}`, err);
+        // Delete only local uploaded files. Blob deletion can be added later if needed.
+        if (typeof momentToDelete.url === 'string' && momentToDelete.url.startsWith('/uploads/')) {
+          const relativePath = momentToDelete.url.startsWith('/')
+            ? momentToDelete.url.slice(1)
+            : momentToDelete.url;
+          const filePath = path.join(process.cwd(), relativePath);
+          console.log(`Deleting file at: ${filePath}`);
+
+          if (fs.existsSync(filePath)) {
+            try {
+              fs.unlinkSync(filePath);
+            } catch (err) {
+              console.error(`Failed to delete file: ${filePath}`, err);
+            }
           }
         }
         
