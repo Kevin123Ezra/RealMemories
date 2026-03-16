@@ -2,9 +2,7 @@ import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { Send, User, Image as ImageIcon, ChevronDown } from 'lucide-react';
 import { ChatMessage, User as UserType } from '../types';
 import { motion, AnimatePresence } from 'motion/react';
-import { io, Socket } from 'socket.io-client';
 
-const socket: Socket = io();
 const CHAT_CACHE_KEY = 'moments_chat_cache';
 
 interface ChatProps {
@@ -15,7 +13,6 @@ export const Chat: React.FC<ChatProps> = ({ currentUser }) => {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [inputValue, setInputValue] = useState('');
   const [unseenCount, setUnseenCount] = useState(0);
-  const [lastSeenMessageId, setLastSeenMessageId] = useState<string | null>(null);
   const [isUploadingMedia, setIsUploadingMedia] = useState(false);
   const [isTabFocused, setIsTabFocused] = useState<boolean>(() => !document.hidden && document.hasFocus());
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -82,22 +79,26 @@ export const Chat: React.FC<ChatProps> = ({ currentUser }) => {
     });
   };
 
-  const persistSeen = (messageId: string | null) => {
+  const persistSeen = async (messageId: string | null) => {
     if (!messageId) return;
     localStorage.setItem(seenStorageKey, messageId);
-    setLastSeenMessageId(messageId);
     setUnseenCount(0);
-    socket.emit('chat_seen', {
-      userName: currentUser.name,
-      lastSeenMessageId: messageId,
-    });
+    try {
+      await fetch('/api/chat/seen', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ userName: currentUser.name, lastSeenMessageId: messageId }),
+      });
+    } catch {
+      // Best effort only.
+    }
   };
 
   const maybeMarkSeenNow = (list: ChatMessage[]) => {
     if (!isTabFocused) return;
     const last = list[list.length - 1];
     if (!last) return;
-    persistSeen(last.id);
+    void persistSeen(last.id);
   };
 
   useEffect(() => {
@@ -125,26 +126,25 @@ export const Chat: React.FC<ChatProps> = ({ currentUser }) => {
       recalculateUnseen(normalizedCache);
     }
 
-    const seenId = localStorage.getItem(seenStorageKey);
-    setLastSeenMessageId(seenId);
-
     void syncHistory();
 
-    const onFocusSync = () => {
+    const onFocusSync = async () => {
       void syncHistory();
+      const latestSeen = localStorage.getItem(seenStorageKey);
+      if (latestSeen) {
+        await persistSeen(latestSeen);
+      }
     };
     window.addEventListener('focus', onFocusSync);
     document.addEventListener('visibilitychange', onFocusSync);
-    socket.on('connect', onFocusSync);
 
     const timer = setInterval(() => {
       void syncHistory();
-    }, 12000);
+    }, 3000);
 
     return () => {
       window.removeEventListener('focus', onFocusSync);
       document.removeEventListener('visibilitychange', onFocusSync);
-      socket.off('connect', onFocusSync);
       clearInterval(timer);
     };
   }, [currentUser.name, seenStorageKey]);
@@ -175,39 +175,6 @@ export const Chat: React.FC<ChatProps> = ({ currentUser }) => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isTabFocused, messages.length]);
 
-  useEffect(() => {
-    socket.on('receive_message', (message: ChatMessage) => {
-      const normalized: ChatMessage = normalizeMessage(message);
-
-      setMessages(prev => [...prev, normalized]);
-
-      if (isNearBottom() && isTabFocused) {
-        setTimeout(() => {
-          if (scrollRef.current) {
-            scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
-          }
-        }, 0);
-        persistSeen(normalized.id);
-      } else {
-        setUnseenCount(prev => prev + 1);
-      }
-    });
-
-    socket.on('chat_seen_update', ({ userName, lastSeenMessageId }) => {
-      if (!userName || !lastSeenMessageId) return;
-      setMessages((prev) => {
-        const updated = markSeenUpTo(prev, userName, lastSeenMessageId);
-        localStorage.setItem(CHAT_CACHE_KEY, JSON.stringify(updated));
-        return updated;
-      });
-    });
-
-    return () => {
-      socket.off('receive_message');
-      socket.off('chat_seen_update');
-    };
-  }, [isTabFocused, currentUser.name]);
-
   const handleSend = (e: React.FormEvent) => {
     e.preventDefault();
     if (!inputValue.trim()) return;
@@ -224,8 +191,12 @@ export const Chat: React.FC<ChatProps> = ({ currentUser }) => {
     };
 
     setMessages(prev => [...prev, newMessage]);
-    socket.emit('send_message', newMessage);
-    persistSeen(newMessage.id);
+    void fetch('/api/chat/messages', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(newMessage),
+    });
+    void persistSeen(newMessage.id);
     setInputValue('');
 
     setTimeout(() => {
@@ -269,8 +240,12 @@ export const Chat: React.FC<ChatProps> = ({ currentUser }) => {
       };
 
       setMessages(prev => [...prev, mediaMessage]);
-      socket.emit('send_message', mediaMessage);
-      persistSeen(mediaMessage.id);
+      await fetch('/api/chat/messages', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(mediaMessage),
+      });
+      await persistSeen(mediaMessage.id);
       setInputValue('');
       setTimeout(() => {
         if (scrollRef.current) {
@@ -290,7 +265,7 @@ export const Chat: React.FC<ChatProps> = ({ currentUser }) => {
     if (!isTabFocused || !isNearBottom()) return;
     const lastMessage = messages[messages.length - 1];
     if (lastMessage) {
-      persistSeen(lastMessage.id);
+      void persistSeen(lastMessage.id);
     }
   };
 
@@ -299,7 +274,7 @@ export const Chat: React.FC<ChatProps> = ({ currentUser }) => {
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
     }
     const lastMessage = messages[messages.length - 1];
-    if (lastMessage) persistSeen(lastMessage.id);
+    if (lastMessage) void persistSeen(lastMessage.id);
   };
 
   return (
