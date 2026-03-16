@@ -285,6 +285,10 @@ export default function App() {
                 reject(new Error('Failed to parse upload response'));
               }
             } else {
+              if (xhr.status === 413) {
+                reject(new Error('Upload too large. On Vercel, please keep files under about 4MB per upload.'));
+                return;
+              }
               reject(new Error('Upload failed'));
             }
           };
@@ -333,7 +337,8 @@ export default function App() {
       setActiveVideoIndex(0);
     } catch (err) {
       console.error('Upload error:', err);
-      alert('Failed to upload media. Please try again.');
+      const message = err instanceof Error ? err.message : 'Failed to upload media. Please try again.';
+      alert(message);
     } finally {
       setIsUploading(false);
     }
