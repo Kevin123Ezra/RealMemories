@@ -1,0 +1,310 @@
+import fs from 'fs';
+import path from 'path';
+import { Readable } from 'stream';
+import multer from 'multer';
+import { get, put } from '@vercel/blob';
+
+const upload = multer({ storage: multer.memoryStorage() });
+
+const DATA_MOMENTS = 'data/moments.json';
+const DATA_CHAT = 'data/chat-messages.json';
+const UPLOADS_DIR = path.join(process.cwd(), 'uploads');
+const BLOB_ACCESS = process.env.BLOB_ACCESS === 'private' ? 'private' : 'public';
+
+const json = (res: any, status: number, payload: any) => {
+  res.statusCode = status;
+  res.setHeader('Content-Type', 'application/json');
+  res.end(JSON.stringify(payload));
+};
+
+const streamToString = async (streamInput: any): Promise<string> => {
+  if (!streamInput) return '';
+
+  if (typeof streamInput.pipe === 'function') {
+    const chunks: Buffer[] = [];
+    await new Promise<void>((resolve, reject) => {
+      streamInput.on('data', (chunk: Buffer | string) => {
+        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+      });
+      streamInput.on('end', () => resolve());
+      streamInput.on('error', reject);
+    });
+    return Buffer.concat(chunks).toString('utf-8');
+  }
+
+  const nodeReadable = Readable.fromWeb(streamInput as any);
+  const chunks: Buffer[] = [];
+  for await (const chunk of nodeReadable) {
+    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+  }
+  return Buffer.concat(chunks).toString('utf-8');
+};
+
+const readBlobJsonArray = async (pathname: string): Promise<any[]> => {
+  try {
+    const result = await get(pathname, {
+      access: BLOB_ACCESS,
+      token: process.env.BLOB_READ_WRITE_TOKEN,
+    });
+
+    if (!result || result.statusCode !== 200 || !result.stream) return [];
+
+    const raw = (await streamToString(result.stream)).trim();
+    if (!raw) return [];
+
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+};
+
+const writeBlobJsonArray = async (pathname: string, value: any[]) => {
+  const payload = JSON.stringify(value, null, 2);
+  await put(pathname, payload, {
+    access: BLOB_ACCESS,
+    token: process.env.BLOB_READ_WRITE_TOKEN,
+    contentType: 'application/json',
+    allowOverwrite: true,
+    addRandomSuffix: false,
+  });
+};
+
+const appendBlobJsonItem = async (pathname: string, item: any) => {
+  const data = await readBlobJsonArray(pathname);
+  data.push(item);
+  await writeBlobJsonArray(pathname, data);
+};
+
+const markChatSeen = async (userName: string, lastSeenMessageId: string) => {
+  const arr = await readBlobJsonArray(DATA_CHAT);
+  const idx = arr.findIndex((m: any) => m.id === lastSeenMessageId);
+  if (idx < 0) return;
+
+  let changed = false;
+  for (let i = 0; i <= idx; i += 1) {
+    const message = arr[i];
+    if (!message || message.userName === userName) continue;
+    const seenBy = Array.isArray(message.seenBy) ? message.seenBy : [];
+    if (!seenBy.includes(userName)) {
+      message.seenBy = [...seenBy, userName];
+      changed = true;
+    }
+  }
+
+  if (changed) {
+    await writeBlobJsonArray(DATA_CHAT, arr);
+  }
+};
+
+const runUpload = (req: any, res: any) =>
+  new Promise<void>((resolve, reject) => {
+    upload.single('file')(req, res, (err: any) => {
+      if (err) reject(err);
+      else resolve();
+    });
+  });
+
+const parseBody = async (req: any) => {
+  if (req.body && typeof req.body === 'object') return req.body;
+  if (typeof req.body === 'string' && req.body.trim()) return JSON.parse(req.body);
+
+  const chunks: Buffer[] = [];
+  await new Promise<void>((resolve, reject) => {
+    req.on('data', (chunk: Buffer | string) => {
+      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    });
+    req.on('end', () => resolve());
+    req.on('error', reject);
+  });
+
+  const raw = Buffer.concat(chunks).toString('utf-8').trim();
+  return raw ? JSON.parse(raw) : {};
+};
+
+const isPrivateBlobUrl = (value: string) => {
+  try {
+    const parsed = new URL(value);
+    return parsed.hostname.endsWith('.private.blob.vercel-storage.com');
+  } catch {
+    return false;
+  }
+};
+
+const toBlobPathname = (value: string) => {
+  try {
+    const parsed = new URL(value);
+    return parsed.pathname.replace(/^\/+/, '');
+  } catch {
+    return '';
+  }
+};
+
+export default async function handler(req: any, res: any) {
+  const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+  const pathname = url.pathname.replace(/\/+$/, '');
+  const method = (req.method || 'GET').toUpperCase();
+
+  if (!fs.existsSync(UPLOADS_DIR)) {
+    fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+  }
+
+  try {
+    if (method === 'GET' && pathname === '/api/moments') {
+      return json(res, 200, await readBlobJsonArray(DATA_MOMENTS));
+    }
+
+    if (method === 'POST' && pathname === '/api/moments') {
+      const newMoment = await parseBody(req);
+      const moments = await readBlobJsonArray(DATA_MOMENTS);
+      await writeBlobJsonArray(DATA_MOMENTS, [newMoment, ...moments]);
+      return json(res, 200, { success: true });
+    }
+
+    if (method === 'POST' && pathname === '/api/upload') {
+      await runUpload(req, res);
+      if (!req.file) return json(res, 400, { error: 'No file uploaded' });
+
+      const fileExtension = path.extname(req.file.originalname);
+      const safeBaseName = path
+        .basename(req.file.originalname, fileExtension)
+        .replace(/[^a-zA-Z0-9-_]/g, '-')
+        .slice(0, 60);
+      const blobFileName = `moments/${Date.now()}-${safeBaseName || 'upload'}${fileExtension}`;
+
+      const blob = await put(blobFileName, req.file.buffer, {
+        access: BLOB_ACCESS,
+        token: process.env.BLOB_READ_WRITE_TOKEN,
+        contentType: req.file.mimetype,
+      });
+
+      const mediaUrl = BLOB_ACCESS === 'private'
+        ? `/api/blob?pathname=${encodeURIComponent(toBlobPathname(blob.url))}`
+        : blob.url;
+
+      return json(res, 200, { url: mediaUrl, blobUrl: blob.url });
+    }
+
+    if (method === 'GET' && pathname === '/api/chat/messages') {
+      return json(res, 200, await readBlobJsonArray(DATA_CHAT));
+    }
+
+    if (method === 'POST' && pathname === '/api/chat/messages') {
+      const message = await parseBody(req);
+      const enriched = {
+        ...message,
+        seenBy: Array.isArray(message.seenBy)
+          ? message.seenBy
+          : (message.userName ? [message.userName] : []),
+      };
+      await appendBlobJsonItem(DATA_CHAT, enriched);
+      return json(res, 200, { success: true });
+    }
+
+    if (method === 'POST' && pathname === '/api/chat/seen') {
+      const body = await parseBody(req);
+      if (body?.userName && body?.lastSeenMessageId) {
+        await markChatSeen(body.userName, body.lastSeenMessageId);
+      }
+      return json(res, 200, { success: true });
+    }
+
+    const likeMatch = pathname.match(/^\/api\/moments\/([^/]+)\/like$/);
+    if (method === 'POST' && likeMatch) {
+      const id = decodeURIComponent(likeMatch[1]);
+      const body = await parseBody(req);
+      const liked = !!body?.liked;
+
+      const moments = await readBlobJsonArray(DATA_MOMENTS);
+      const updated = moments.map((m: any) => {
+        if (m.id !== id) return m;
+        return {
+          ...m,
+          likes: liked ? (m.likes || 0) + 1 : Math.max(0, (m.likes || 0) - 1),
+          isLiked: liked,
+        };
+      });
+
+      await writeBlobJsonArray(DATA_MOMENTS, updated);
+      return json(res, 200, { success: true });
+    }
+
+    const deleteMatch = pathname.match(/^\/api\/moments\/([^/]+)$/);
+    if (method === 'DELETE' && deleteMatch) {
+      const id = decodeURIComponent(deleteMatch[1]);
+      const requestingUser = String(req.headers['x-user-name'] || '').toLowerCase().trim();
+
+      const moments = await readBlobJsonArray(DATA_MOMENTS);
+      const target = moments.find((m: any) => m.id === id);
+      if (!target) return json(res, 404, { error: 'Moment not found' });
+
+      const ownerName = String(target.user?.name || '').toLowerCase().trim();
+      if (!requestingUser || requestingUser !== ownerName) {
+        return json(res, 403, { error: 'You can only delete your own moments.' });
+      }
+
+      const createdAtMs = new Date(target.createdAt).getTime();
+      const maxDeleteAgeMs = 3 * 24 * 60 * 60 * 1000;
+      if (!Number.isNaN(createdAtMs) && Date.now() - createdAtMs > maxDeleteAgeMs) {
+        return json(res, 403, { error: 'Moments older than 3 days cannot be deleted.' });
+      }
+
+      const filtered = moments.filter((m: any) => m.id !== id);
+      await writeBlobJsonArray(DATA_MOMENTS, filtered);
+      return json(res, 200, { success: true });
+    }
+
+    if (method === 'GET' && pathname === '/api/blob') {
+      if (BLOB_ACCESS !== 'private') {
+        return json(res, 400, { error: 'Blob proxy is only needed in private mode.' });
+      }
+
+      const pathnameQuery = url.searchParams.get('pathname') || '';
+      const urlQuery = url.searchParams.get('url') || '';
+      if (!pathnameQuery && !urlQuery) {
+        return json(res, 400, { error: 'Missing pathname or url query.' });
+      }
+
+      if (urlQuery && !isPrivateBlobUrl(urlQuery)) {
+        return json(res, 400, { error: 'Only private Vercel Blob URLs are allowed.' });
+      }
+
+      const blobPathname = pathnameQuery || toBlobPathname(urlQuery);
+      if (!blobPathname) return json(res, 400, { error: 'Invalid blob pathname.' });
+
+      const result = await get(blobPathname, {
+        access: 'private',
+        token: process.env.BLOB_READ_WRITE_TOKEN,
+        ifNoneMatch: typeof req.headers['if-none-match'] === 'string' ? req.headers['if-none-match'] : undefined,
+      });
+
+      if (!result) return res.status(404).end('Not found');
+
+      if (result.statusCode === 304) {
+        res.setHeader('ETag', result.blob.etag);
+        res.setHeader('Cache-Control', 'private, no-cache');
+        return res.status(304).end();
+      }
+
+      if (result.statusCode !== 200 || !result.stream) return res.status(404).end('Not found');
+
+      res.setHeader('Content-Type', result.blob.contentType || 'application/octet-stream');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'private, no-cache');
+      res.setHeader('ETag', result.blob.etag);
+
+      if (typeof (result.stream as any).pipe === 'function') {
+        (result.stream as any).pipe(res);
+        return;
+      }
+
+      Readable.fromWeb(result.stream as any).pipe(res);
+      return;
+    }
+
+    return json(res, 404, { error: 'Not Found' });
+  } catch (error) {
+    console.error('API route error:', error);
+    return json(res, 500, { error: 'Internal Server Error' });
+  }
+}
