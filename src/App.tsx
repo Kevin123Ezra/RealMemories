@@ -650,8 +650,7 @@ export default function App() {
                 </div>
               )}
 
-              {filteredMoments.length > 1 && (
-                              {feedMoments.length > 1 && (
+              {feedMoments.length > 1 && (
                 <div className="pointer-events-none absolute right-4 md:right-8 top-1/2 -translate-y-1/2 z-40 flex flex-col gap-3">
                   <button
                     type="button"
@@ -715,7 +714,7 @@ export default function App() {
                       <div key={location}>
                         <h2 className="text-white/60 text-xs md:text-sm uppercase tracking-[0.25em] font-bold mb-4">{location}</h2>
                         <div className="grid grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 md:gap-8">
-                          {moments.map((moment, index) => (
+                          {(moments as Moment[]).map((moment, index) => (
                             <motion.div
                               key={moment.id}
                               initial={{ opacity: 0, y: 20 }}
