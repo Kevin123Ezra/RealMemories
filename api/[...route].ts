@@ -2,7 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import { Readable } from 'stream';
 import multer from 'multer';
-import { get, put } from '@vercel/blob';
+import { get, head, put } from '@vercel/blob';
 import { handleUpload } from '@vercel/blob/client';
 
 const upload = multer({ storage: multer.memoryStorage() });
@@ -273,7 +273,7 @@ export default async function handler(req: any, res: any) {
       return json(res, 200, { success: true });
     }
 
-    if (method === 'GET' && pathname === '/api/blob') {
+    if ((method === 'GET' || method === 'HEAD') && pathname === '/api/blob') {
       if (BLOB_ACCESS !== 'private') {
         return json(res, 400, { error: 'Blob proxy is only needed in private mode.' });
       }
@@ -291,26 +291,69 @@ export default async function handler(req: any, res: any) {
       const blobPathname = pathnameQuery || toBlobPathname(urlQuery);
       if (!blobPathname) return json(res, 400, { error: 'Invalid blob pathname.' });
 
+      if (method === 'HEAD') {
+        const metadata = await head(blobPathname, {
+          token: process.env.BLOB_READ_WRITE_TOKEN,
+        });
+
+        res.statusCode = 200;
+        res.setHeader('Content-Type', metadata.contentType || 'application/octet-stream');
+        res.setHeader('Content-Length', String(metadata.size));
+        res.setHeader('Accept-Ranges', 'bytes');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.setHeader('Cache-Control', 'private, no-cache');
+        res.setHeader('ETag', metadata.etag);
+        return res.end();
+      }
+
+      const requestHeaders: Record<string, string> = {};
+      const rangeHeader = req.headers.range;
+      const ifRangeHeader = req.headers['if-range'];
+      if (typeof rangeHeader === 'string' && rangeHeader.trim()) {
+        requestHeaders.range = rangeHeader;
+      }
+      if (typeof ifRangeHeader === 'string' && ifRangeHeader.trim()) {
+        requestHeaders['if-range'] = ifRangeHeader;
+      }
+
       const result = await get(blobPathname, {
         access: 'private',
         token: process.env.BLOB_READ_WRITE_TOKEN,
         ifNoneMatch: typeof req.headers['if-none-match'] === 'string' ? req.headers['if-none-match'] : undefined,
+        headers: requestHeaders,
       });
 
-      if (!result) return res.status(404).end('Not found');
-
-      if (result.statusCode === 304) {
-        res.setHeader('ETag', result.blob.etag);
-        res.setHeader('Cache-Control', 'private, no-cache');
-        return res.status(304).end();
+      if (!result) {
+        res.statusCode = 404;
+        return res.end('Not found');
       }
 
-      if (result.statusCode !== 200 || !result.stream) return res.status(404).end('Not found');
+      if (result.statusCode === 304) {
+        res.statusCode = 304;
+        res.setHeader('ETag', result.blob.etag);
+        res.setHeader('Cache-Control', 'private, no-cache');
+        return res.end();
+      }
 
+      if (result.statusCode !== 200 || !result.stream) {
+        res.statusCode = 404;
+        return res.end('Not found');
+      }
+
+      const contentLength = result.headers.get('content-length');
+      const contentRange = result.headers.get('content-range');
+      const acceptRanges = result.headers.get('accept-ranges') || 'bytes';
+      const lastModified = result.headers.get('last-modified');
+
+      res.statusCode = contentRange ? 206 : 200;
       res.setHeader('Content-Type', result.blob.contentType || 'application/octet-stream');
+      res.setHeader('Accept-Ranges', acceptRanges);
       res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('Cache-Control', 'private, no-cache');
       res.setHeader('ETag', result.blob.etag);
+      if (contentLength) res.setHeader('Content-Length', contentLength);
+      if (contentRange) res.setHeader('Content-Range', contentRange);
+      if (lastModified) res.setHeader('Last-Modified', lastModified);
 
       if (typeof (result.stream as any).pipe === 'function') {
         (result.stream as any).pipe(res);
