@@ -332,16 +332,34 @@ export default async function handler(req: any, res: any) {
         upstreamHeaders['if-none-match'] = ifNoneMatchHeader;
       }
 
-      // Fetch the private blob URL directly; supports 200, 206, and 304.
-      const upstream = await fetch(metadata.url, { headers: upstreamHeaders });
+      const fetchBlob = async (disableCache: boolean) => {
+        const upstreamUrl = new URL(metadata.url);
+        if (disableCache) {
+          upstreamUrl.searchParams.set('cache', '0');
+        }
+
+        return fetch(upstreamUrl.toString(), { headers: upstreamHeaders });
+      };
+
+      // Fetch private blob content directly. Retry once with cache bypass on transient 5xx.
+      let upstream = await fetchBlob(false);
+      if (upstream.status >= 500) {
+        upstream = await fetchBlob(true);
+      }
 
       const contentLength = upstream.headers.get('content-length');
       const contentRange = upstream.headers.get('content-range');
       const lastModified = upstream.headers.get('last-modified');
 
+      const upstreamContentType = upstream.headers.get('content-type')
+        || metadata.contentType
+        || 'application/octet-stream';
+      const acceptRanges = upstream.headers.get('accept-ranges')
+        || (upstream.status === 200 || upstream.status === 206 ? 'bytes' : null);
+
       res.statusCode = upstream.status;
-      res.setHeader('Content-Type', metadata.contentType || 'application/octet-stream');
-      res.setHeader('Accept-Ranges', 'bytes');
+      res.setHeader('Content-Type', upstreamContentType);
+      if (acceptRanges) res.setHeader('Accept-Ranges', acceptRanges);
       res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('Cache-Control', 'private, no-cache');
       res.setHeader('ETag', metadata.etag);
@@ -349,6 +367,7 @@ export default async function handler(req: any, res: any) {
       if (contentRange) res.setHeader('Content-Range', contentRange);
       if (lastModified) res.setHeader('Last-Modified', lastModified);
 
+      if (upstream.status === 304) return res.end();
       if (!upstream.body) return res.end();
 
       Readable.fromWeb(upstream.body as any).pipe(res);
