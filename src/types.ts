@@ -16,6 +16,7 @@ export interface Moment {
   isLiked: boolean;
   tags: string[];
   createdAt: string;
+  uploadedAt?: string;
 }
 
 export interface ChatMessage {

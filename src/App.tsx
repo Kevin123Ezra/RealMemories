@@ -5,6 +5,7 @@ import { LoginPage } from './components/LoginPage';
 import { Search, PlusSquare, X, Upload, MapPin as MapPinIcon, MessageSquare, LogOut, Image as ImageIcon, Video as VideoIcon, Calendar, Bell, ChevronUp, ChevronDown } from 'lucide-react';
 import { Moment, User } from './types';
 import { motion, AnimatePresence } from 'motion/react';
+import { MAX_MEDIA_UPLOAD_BYTES, uploadMediaFile } from './upload';
 
 const PROFILE_OVERRIDES_KEY = 'moments_profile_overrides';
 const SEEN_IDS_KEY = (userName: string) => `moments_seen_ids_${userName.toLowerCase()}`;
@@ -132,7 +133,7 @@ export default function App() {
   }, [activeVideoIndex]);
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const selectedFiles = Array.from(e.target.files || []);
+    const selectedFiles = Array.from(e.target.files || []) as File[];
     if (selectedFiles.length === 0) return;
 
     const isValidForMode = (file: File) => {
@@ -144,6 +145,12 @@ export default function App() {
     const validFiles = selectedFiles.filter(isValidForMode);
     if (validFiles.length !== selectedFiles.length) {
       alert(`Some files were skipped because they do not match the ${uploadType} upload mode.`);
+    }
+
+    const tooLarge = validFiles.find((file) => file.size > MAX_MEDIA_UPLOAD_BYTES);
+    if (tooLarge) {
+      alert(`"${tooLarge.name}" is too large. Maximum upload size is ${Math.round(MAX_MEDIA_UPLOAD_BYTES / (1024 * 1024))}MB.`);
+      return;
     }
 
     if (validFiles.length > 0) {
@@ -261,28 +268,14 @@ export default function App() {
 
       for (let i = 0; i < uploadFiles.length; i += 1) {
         const file = uploadFiles[i];
-        const formData = new FormData();
-        formData.append('file', file);
-        formData.append('folder', 'moments');
-
-        const uploadRes = await fetch('/api/upload', {
-          method: 'POST',
-          body: formData,
+        const uploadJson = await uploadMediaFile(file, 'moments', (percent) => {
+          const overallProgress = ((i + percent / 100) / uploadFiles.length) * 100;
+          setUploadProgress(Math.round(overallProgress));
         });
-
-        if (!uploadRes.ok) {
-          const errText = await uploadRes.text();
-          throw new Error(`Upload failed (${uploadRes.status}): ${errText}`);
-        }
-
-        const uploadJson = await uploadRes.json();
         const url = String(uploadJson.url || '');
         if (!url) {
           throw new Error('Upload response did not include a media URL.');
         }
-
-        const overallProgress = ((i + 1) / uploadFiles.length) * 100;
-        setUploadProgress(Math.round(overallProgress));
 
         const fileType: Moment['type'] = file.type.startsWith('video/') ? 'video' : 'image';
         const newMoment: Moment = {
@@ -301,6 +294,7 @@ export default function App() {
           isLiked: false,
           tags: uploadType === 'mixed' ? ['event'] : [],
           createdAt: baseDate,
+          uploadedAt: new Date().toISOString(),
         };
 
         newMoments.push(newMoment);
