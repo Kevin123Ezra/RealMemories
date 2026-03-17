@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { Heart, MapPin, Trash2, Pause, Play, Send } from 'lucide-react';
+import { Heart, MapPin, Trash2, Pause, Play, Send, LoaderCircle } from 'lucide-react';
 import { Moment } from '../types';
 
 interface MomentCardProps {
@@ -38,6 +38,7 @@ export const MomentCard: React.FC<MomentCardProps> = ({
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [isPaused, setIsPaused] = useState(false);
+  const [isVideoLoading, setIsVideoLoading] = useState(moment.type === 'video');
   const [hasUserStartedPlayback, setHasUserStartedPlayback] = useState(false);
   const videoRef = useRef<HTMLVideoElement>(null);
   const unfocusPauseTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -55,6 +56,10 @@ export const MomentCard: React.FC<MomentCardProps> = ({
     const seconds = Math.floor(time % 60);
     return `${minutes}:${seconds.toString().padStart(2, '0')}`;
   };
+
+  useEffect(() => {
+    setIsVideoLoading(moment.type === 'video');
+  }, [moment.id, moment.type, moment.url]);
 
   useEffect(() => {
     if (!shouldAttachMedia) return;
@@ -195,6 +200,7 @@ export const MomentCard: React.FC<MomentCardProps> = ({
     if (videoRef.current) {
       setDuration(videoRef.current.duration);
     }
+    setIsVideoLoading(false);
   };
 
   const handleSeek = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -234,13 +240,25 @@ export const MomentCard: React.FC<MomentCardProps> = ({
             poster={moment.thumbnailUrl || undefined}
             onTimeUpdate={handleTimeUpdate}
             onLoadedMetadata={handleLoadedMetadata}
+            onLoadedData={() => setIsVideoLoading(false)}
+            onWaiting={() => setIsVideoLoading(true)}
+            onCanPlay={() => setIsVideoLoading(false)}
             onPlay={() => setIsPaused(false)}
             onPause={() => setIsPaused(true)}
           />
+          {isVideoLoading && (
+            <div className="absolute inset-0 flex items-center justify-center bg-black/22 pointer-events-none">
+              <div className="w-14 h-14 rounded-full border border-white/15 bg-black/45 backdrop-blur-md flex items-center justify-center">
+                <LoaderCircle size={24} className="text-white/80 animate-spin" />
+              </div>
+            </div>
+          )}
         </motion.div>
         ) : (
-          <div className="h-full w-full bg-zinc-950 flex items-center justify-center text-white/30 text-[10px] uppercase tracking-[0.3em] font-bold">
-            Loading Moment
+          <div className="h-full w-full bg-zinc-950 flex items-center justify-center">
+            <div className="w-14 h-14 rounded-full border border-white/10 bg-black/30 flex items-center justify-center">
+              <LoaderCircle size={24} className="text-white/70 animate-spin" />
+            </div>
           </div>
         )
       ) : (
