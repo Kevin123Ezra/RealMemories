@@ -9,6 +9,7 @@ import { MAX_MEDIA_UPLOAD_BYTES, uploadMediaFile } from './upload';
 
 const PROFILE_OVERRIDES_KEY = 'moments_profile_overrides';
 const SEEN_IDS_KEY = (userName: string) => `moments_seen_ids_${userName.toLowerCase()}`;
+const FEED_MEDIA_PRELOAD_DISTANCE = 2;
 
 const shuffleArray = <T,>(arr: T[]): T[] => {
   const copy = [...arr];
@@ -50,6 +51,47 @@ export default function App() {
   const [feedOrder, setFeedOrder] = useState<Moment[]>([]);
   const [seenIds, setSeenIds] = useState<Set<string>>(new Set());
   const [feedOrderInitialized, setFeedOrderInitialized] = useState(false);
+
+  const resetFeedView = () => {
+    setViewMode('feed');
+    setFilterType('all');
+    setSearchQuery('');
+    setIsSearchOpen(false);
+    setIsProfileModalOpen(false);
+    setIsUploadModalOpen(false);
+    setActiveVideoIndex(0);
+
+    requestAnimationFrame(() => {
+      if (!containerRef.current) return;
+      containerRef.current.scrollTo({
+        top: 0,
+        behavior: 'smooth',
+      });
+    });
+  };
+
+  const refreshHomeFeed = async () => {
+    const res = await fetch('/api/moments', { cache: 'no-store' });
+    if (!res.ok) {
+      throw new Error('Failed to refresh moments.');
+    }
+
+    const latest = await res.json() as Moment[];
+    setUploadedMoments(latest);
+    setFeedOrder([]);
+    setSeenIds(new Set());
+    setFeedOrderInitialized(false);
+  };
+
+  const handleHomeClick = async () => {
+    resetFeedView();
+
+    try {
+      await refreshHomeFeed();
+    } catch (err) {
+      console.error('Failed to refresh home feed:', err);
+    }
+  };
 
   const getAvatarOverride = (userName: string): string | null => {
     try {
@@ -132,6 +174,20 @@ export default function App() {
     }
   }, [activeVideoIndex]);
 
+  useEffect(() => {
+    if (feedMoments.length === 0) {
+      if (activeVideoIndex !== 0) {
+        setActiveVideoIndex(0);
+      }
+      return;
+    }
+
+    const boundedIndex = Math.min(activeVideoIndex, feedMoments.length - 1);
+    if (boundedIndex !== activeVideoIndex) {
+      setActiveVideoIndex(boundedIndex);
+    }
+  }, [activeVideoIndex, feedMoments.length]);
+
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const selectedFiles = Array.from(e.target.files || []) as File[];
     if (selectedFiles.length === 0) return;
@@ -170,7 +226,7 @@ export default function App() {
     }
 
     // Load persisted moments
-    fetch('/api/moments')
+    fetch('/api/moments', { cache: 'no-store' })
       .then(res => res.json())
       .then(data => setUploadedMoments(data))
       .catch(err => console.error('Failed to load moments:', err));
@@ -208,7 +264,7 @@ export default function App() {
 
     const timer = setInterval(async () => {
       try {
-        const res = await fetch('/api/moments');
+        const res = await fetch('/api/moments', { cache: 'no-store' });
         const latest: Moment[] = await res.json();
 
         const knownIds = new Set(uploadedMoments.map((m) => m.id));
@@ -375,7 +431,14 @@ export default function App() {
     <div className="relative h-screen w-full bg-black overflow-hidden font-sans flex flex-col md:flex-row">
       {/* Navigation - Left Rail (Desktop) / Bottom Bar (Mobile) */}
       <div className="desktop-sidebar order-2 md:order-1 w-full md:w-20 h-20 md:h-full border-t md:border-t-0 md:border-r border-white/10 flex flex-row md:flex-col items-center md:items-stretch justify-between md:justify-start py-0 md:py-12 gap-0 md:gap-12 z-50 bg-black">
-        <div className="hidden md:flex w-full justify-center text-white font-black text-xl tracking-tight text-center">RM</div>
+        <button
+          type="button"
+          onClick={handleHomeClick}
+          className="hidden md:flex w-full justify-center text-white font-black text-xl tracking-tight text-center cursor-pointer hover:text-emerald-300 transition-colors"
+          title="Home"
+        >
+          RM
+        </button>
         
         <div className="desktop-sidebar-actions flex flex-row md:flex-col gap-4 md:gap-8 items-center md:items-center">
           <button 
@@ -596,6 +659,8 @@ export default function App() {
                     <MomentCard 
                       moment={moment} 
                       isActive={index === activeVideoIndex} 
+                      shouldLoadMedia={Math.abs(index - activeVideoIndex) <= 1}
+                      shouldPreloadMedia={Math.abs(index - activeVideoIndex) <= FEED_MEDIA_PRELOAD_DISTANCE}
                       currentUserName={currentUser.name}
                       onDelete={(id) => {
                         setUploadedMoments(prev => prev.filter(m => m.id !== id));
