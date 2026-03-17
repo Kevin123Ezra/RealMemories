@@ -24,9 +24,17 @@ export interface ChatMessage {
   text?: string;
   type: 'text' | 'image' | 'video';
   mediaUrl?: string;
+  replyTo?: {
+    id: string;
+    userName?: string;
+    text?: string;
+    type?: 'text' | 'image' | 'video';
+  };
   seenBy?: string[];
   sender: 'user' | 'other';
   userName?: string;
   userAvatar?: string;
   timestamp: string;
+  editedAt?: string;
+  deletedAt?: string;
 }
