@@ -12,6 +12,7 @@ const SEEN_IDS_KEY = (userName: string) => `moments_seen_ids_${userName.toLowerC
 const FEED_MEDIA_PRELOAD_DISTANCE = 5;
 const FEED_MEDIA_LOOKBEHIND = 1;
 const FEED_SCROLL_IDLE_MS = 90;
+const FEED_END_REFRESH_COOLDOWN_MS = 4000;
 
 const shuffleArray = <T,>(arr: T[]): T[] => {
   const copy = [...arr];
@@ -54,11 +55,14 @@ export default function App() {
   const [galleryMediaFilter, setGalleryMediaFilter] = useState<'all' | 'video' | 'image'>('all');
   const [slideDirection, setSlideDirection] = useState<1 | -1>(1);
   const [storageUsage, setStorageUsage] = useState<{ usedBytes: number; quotaBytes: number; remainingBytes: number } | null>(null);
+  const [feedStatusNotice, setFeedStatusNotice] = useState('');
   const containerRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const profileFileInputRef = useRef<HTMLInputElement>(null);
   const scrollIdleTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const navigationLockRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const feedNoticeTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastEndRefreshAtRef = useRef(0);
   const [feedOrder, setFeedOrder] = useState<Moment[]>([]);
   const [seenIds, setSeenIds] = useState<Set<string>>(new Set());
   const [feedOrderInitialized, setFeedOrderInitialized] = useState(false);
@@ -88,6 +92,23 @@ export default function App() {
     const remainingBytes = Number(payload.remainingBytes || Math.max(0, quotaBytes - usedBytes));
     setStorageUsage({ usedBytes, quotaBytes, remainingBytes });
     return { usedBytes, quotaBytes, remainingBytes };
+  };
+
+  const showFeedNotice = (message: string, durationMs = 1800) => {
+    setFeedStatusNotice(message);
+    if (feedNoticeTimeoutRef.current) {
+      clearTimeout(feedNoticeTimeoutRef.current);
+    }
+    feedNoticeTimeoutRef.current = setTimeout(() => {
+      setFeedStatusNotice('');
+      feedNoticeTimeoutRef.current = null;
+    }, durationMs);
+  };
+
+  const rebuildFeedOrder = (moments: Moment[], seenSet: Set<string>) => {
+    const unseen = moments.filter((moment) => !seenSet.has(moment.id));
+    const seen = moments.filter((moment) => seenSet.has(moment.id));
+    return [...shuffleArray(unseen), ...shuffleArray(seen)];
   };
 
   const handleStorageClick = async () => {
@@ -147,17 +168,24 @@ export default function App() {
     });
   };
 
-  const refreshHomeFeed = async () => {
+  const refreshHomeFeed = async (options?: { preserveSeen?: boolean }) => {
     const res = await fetch('/api/moments', { cache: 'no-store' });
     if (!res.ok) {
       throw new Error('Failed to refresh moments.');
     }
 
     const latest = await res.json() as Moment[];
+    const preserveSeen = options?.preserveSeen ?? false;
+    const nextSeenSet = preserveSeen && currentUser
+      ? new Set<string>(JSON.parse(localStorage.getItem(SEEN_IDS_KEY(currentUser.name)) || '[]'))
+      : new Set<string>();
+
     setUploadedMoments(latest);
-    setFeedOrder([]);
-    setSeenIds(new Set());
-    setFeedOrderInitialized(false);
+    setSeenIds(nextSeenSet);
+    setFeedOrder(rebuildFeedOrder(latest, nextSeenSet));
+    setFeedOrderInitialized(true);
+    setActiveVideoIndex(0);
+    setFeedRenderEpoch((prev) => prev + 1);
   };
 
   const handleHomeClick = async () => {
@@ -168,6 +196,27 @@ export default function App() {
       await Promise.all([refreshHomeFeed(), fetchStorageUsage()]);
     } catch (err) {
       console.error('Failed to refresh home feed:', err);
+    }
+  };
+
+  const refreshFeedAtEnd = async () => {
+    const now = Date.now();
+    if (now - lastEndRefreshAtRef.current < FEED_END_REFRESH_COOLDOWN_MS) {
+      return;
+    }
+
+    lastEndRefreshAtRef.current = now;
+    showFeedNotice('You reached the end. Reloading feed...', 2200);
+
+    try {
+      await refreshHomeFeed({ preserveSeen: true });
+      requestAnimationFrame(() => {
+        if (!containerRef.current) return;
+        containerRef.current.scrollTo({ top: 0, behavior: 'auto' });
+      });
+    } catch (err) {
+      console.error('Failed to refresh feed at end:', err);
+      showFeedNotice('Could not refresh feed.', 1800);
     }
   };
 
@@ -272,6 +321,10 @@ export default function App() {
 
   const stepFeedBy = (delta: number) => {
     const currentIndex = getCurrentFeedIndexFromScroll();
+    if (delta > 0 && currentIndex >= Math.max(0, feedMoments.length - 1)) {
+      void refreshFeedAtEnd();
+      return;
+    }
     scrollToFeedIndex(currentIndex + delta);
   };
 
@@ -288,6 +341,10 @@ export default function App() {
         if (navigationLockRef.current) {
           clearTimeout(navigationLockRef.current);
           navigationLockRef.current = null;
+        }
+        if (feedNoticeTimeoutRef.current) {
+          clearTimeout(feedNoticeTimeoutRef.current);
+          feedNoticeTimeoutRef.current = null;
         }
       };
     }
@@ -363,9 +420,7 @@ export default function App() {
     if (!currentUser || uploadedMoments.length === 0 || feedOrderInitialized) return;
     const seenRaw = localStorage.getItem(SEEN_IDS_KEY(currentUser.name));
     const seenSet = new Set<string>(seenRaw ? JSON.parse(seenRaw) : []);
-    const unseen = uploadedMoments.filter(m => !seenSet.has(m.id));
-    const seen = uploadedMoments.filter(m => seenSet.has(m.id));
-    setFeedOrder([...shuffleArray(unseen), ...shuffleArray(seen)]);
+    setFeedOrder(rebuildFeedOrder(uploadedMoments, seenSet));
     setSeenIds(seenSet);
     setFeedOrderInitialized(true);
   }, [currentUser, uploadedMoments, feedOrderInitialized]);
@@ -738,6 +793,19 @@ export default function App() {
                 </button>
               ))}
             </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      <AnimatePresence>
+        {feedStatusNotice && (
+          <motion.div
+            initial={{ opacity: 0, y: 18 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: 18 }}
+            className="fixed bottom-8 left-1/2 -translate-x-1/2 z-[120] rounded-full border border-white/10 bg-black/85 px-5 py-3 text-[10px] uppercase tracking-[0.25em] text-white/80 shadow-2xl backdrop-blur-xl"
+          >
+            {feedStatusNotice}
           </motion.div>
         )}
       </AnimatePresence>

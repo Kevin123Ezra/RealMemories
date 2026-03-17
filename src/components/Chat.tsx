@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react';
-import { Send, User, Image as ImageIcon, ChevronDown, Reply, Pencil, Trash2, X } from 'lucide-react';
+import { Send, User, Image as ImageIcon, ChevronDown, Reply, Pencil, Trash2, X, MoreHorizontal } from 'lucide-react';
 import { ChatMessage, User as UserType } from '../types';
 import { motion, AnimatePresence } from 'motion/react';
 import { MAX_MEDIA_UPLOAD_BYTES, uploadMediaFile } from '../upload';
@@ -19,6 +19,7 @@ export const Chat: React.FC<ChatProps> = ({ currentUser }) => {
   const [replyTarget, setReplyTarget] = useState<ChatMessage | null>(null);
   const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
   const [editingValue, setEditingValue] = useState('');
+  const [activeMenuId, setActiveMenuId] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const chatFileRef = useRef<HTMLInputElement>(null);
 
@@ -267,6 +268,12 @@ export const Chat: React.FC<ChatProps> = ({ currentUser }) => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isTabFocused, messages.length]);
 
+  useEffect(() => {
+    const closeMenu = () => setActiveMenuId(null);
+    window.addEventListener('click', closeMenu);
+    return () => window.removeEventListener('click', closeMenu);
+  }, []);
+
   const handleSend = (e: React.FormEvent) => {
     e.preventDefault();
     if (!inputValue.trim()) return;
@@ -428,88 +435,115 @@ export const Chat: React.FC<ChatProps> = ({ currentUser }) => {
                     {msg.userName}
                   </span>
                 )}
-                <div 
-                  className={`max-w-[80%] px-4 py-3 rounded-2xl text-sm ${
-                    msg.sender === 'user' 
-                      ? 'bg-white text-black font-medium rounded-tr-none' 
-                      : 'bg-white/10 text-white border border-white/10 rounded-tl-none'
-                  }`}
-                >
-                  {msg.replyTo && (
-                    <div className={`mb-2 rounded-lg px-2 py-1 text-[11px] ${msg.sender === 'user' ? 'bg-black/10 text-black/70' : 'bg-white/10 text-white/70'}`}>
-                      <div className="uppercase tracking-widest text-[9px] font-bold opacity-70">Replying to {msg.replyTo.userName || 'message'}</div>
-                      <div className="truncate">{msg.replyTo.text || (msg.replyTo.type === 'video' ? 'Video' : msg.replyTo.type === 'image' ? 'Image' : 'Message')}</div>
-                    </div>
-                  )}
-                  {msg.type === 'image' && msg.mediaUrl && (
-                    <img src={msg.mediaUrl} alt="chat upload" className="w-full max-w-[220px] rounded-xl mb-2" />
-                  )}
-                  {msg.type === 'video' && msg.mediaUrl && (
-                    <video src={msg.mediaUrl} controls className="w-full max-w-[220px] rounded-xl mb-2" />
-                  )}
-                  {editingMessageId === msg.id ? (
-                    <div className="space-y-2">
-                      <input
-                        type="text"
-                        value={editingValue}
-                        onChange={(e) => setEditingValue(e.target.value)}
-                        className={`w-full rounded-lg px-2 py-1 text-sm outline-none ${msg.sender === 'user' ? 'bg-black/10 text-black' : 'bg-white/10 text-white border border-white/20'}`}
-                      />
-                      <div className="flex items-center justify-end gap-2">
-                        <button
-                          type="button"
-                          onClick={cancelEditing}
-                          className={`text-[10px] uppercase tracking-widest ${msg.sender === 'user' ? 'text-black/60' : 'text-white/60'}`}
-                        >
-                          Cancel
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => saveEdit(msg.id)}
-                          className={`text-[10px] uppercase tracking-widest font-bold ${msg.sender === 'user' ? 'text-black' : 'text-white'}`}
-                        >
-                          Save
-                        </button>
-                      </div>
-                    </div>
-                  ) : (
-                    <>
-                      <span className={msg.deletedAt ? 'italic opacity-60' : ''}>{msg.text}</span>
-                      {msg.editedAt && !msg.deletedAt && (
-                        <span className="block mt-1 text-[9px] uppercase tracking-widest opacity-50">Edited</span>
-                      )}
-                    </>
-                  )}
-                </div>
-                <div className={`mt-1 flex items-center gap-2 ${msg.sender === 'user' ? 'justify-end' : 'justify-start'}`}>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setReplyTarget(msg);
-                      cancelEditing();
-                    }}
-                    className="text-[9px] uppercase tracking-widest text-white/35 hover:text-white/70 flex items-center gap-1"
+                <div className={`relative flex items-start gap-2 ${msg.sender === 'user' ? 'flex-row-reverse' : 'flex-row'}`}>
+                  <div 
+                    className={`max-w-[80%] px-4 py-3 rounded-2xl text-sm ${
+                      msg.sender === 'user' 
+                        ? 'bg-white text-black font-medium rounded-tr-none' 
+                        : 'bg-white/10 text-white border border-white/10 rounded-tl-none'
+                    }`}
                   >
-                    <Reply size={11} /> Reply
-                  </button>
-                  {msg.userName === currentUser.name && !msg.deletedAt && msg.type === 'text' && (
+                    {msg.replyTo && (
+                      <div className={`mb-2 rounded-lg px-2 py-1 text-[11px] ${msg.sender === 'user' ? 'bg-black/10 text-black/70' : 'bg-white/10 text-white/70'}`}>
+                        <div className="uppercase tracking-widest text-[9px] font-bold opacity-70">Replying to {msg.replyTo.userName || 'message'}</div>
+                        <div className="truncate">{msg.replyTo.text || (msg.replyTo.type === 'video' ? 'Video' : msg.replyTo.type === 'image' ? 'Image' : 'Message')}</div>
+                      </div>
+                    )}
+                    {msg.type === 'image' && msg.mediaUrl && (
+                      <img src={msg.mediaUrl} alt="chat upload" className="w-full max-w-[220px] rounded-xl mb-2" />
+                    )}
+                    {msg.type === 'video' && msg.mediaUrl && (
+                      <video src={msg.mediaUrl} controls className="w-full max-w-[220px] rounded-xl mb-2" />
+                    )}
+                    {editingMessageId === msg.id ? (
+                      <div className="space-y-2">
+                        <input
+                          type="text"
+                          value={editingValue}
+                          onChange={(e) => setEditingValue(e.target.value)}
+                          className={`w-full rounded-lg px-2 py-1 text-sm outline-none ${msg.sender === 'user' ? 'bg-black/10 text-black' : 'bg-white/10 text-white border border-white/20'}`}
+                        />
+                        <div className="flex items-center justify-end gap-2">
+                          <button
+                            type="button"
+                            onClick={cancelEditing}
+                            className={`text-[10px] uppercase tracking-widest ${msg.sender === 'user' ? 'text-black/60' : 'text-white/60'}`}
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => saveEdit(msg.id)}
+                            className={`text-[10px] uppercase tracking-widest font-bold ${msg.sender === 'user' ? 'text-black' : 'text-white'}`}
+                          >
+                            Save
+                          </button>
+                        </div>
+                    </div>
+                    ) : (
+                      <>
+                        <span className={msg.deletedAt ? 'italic opacity-60' : ''}>{msg.text}</span>
+                        {msg.editedAt && !msg.deletedAt && (
+                          <span className="block mt-1 text-[9px] uppercase tracking-widest opacity-50">Edited</span>
+                        )}
+                      </>
+                    )}
+                  </div>
+                  <div className="relative pt-1">
                     <button
                       type="button"
-                      onClick={() => startEditing(msg)}
-                      className="text-[9px] uppercase tracking-widest text-white/35 hover:text-white/70 flex items-center gap-1"
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        setActiveMenuId((prev) => (prev === msg.id ? null : msg.id));
+                      }}
+                      className="w-8 h-8 rounded-full flex items-center justify-center text-white/35 hover:text-white/80 hover:bg-white/5 transition-colors"
+                      title="Message options"
                     >
-                      <Pencil size={11} /> Edit
+                      <MoreHorizontal size={15} />
                     </button>
-                  )}
-                  {msg.userName === currentUser.name && !msg.deletedAt && (
-                    <button
-                      type="button"
-                      onClick={() => deleteMessage(msg.id)}
-                      className="text-[9px] uppercase tracking-widest text-red-400/70 hover:text-red-300 flex items-center gap-1"
-                    >
-                      <Trash2 size={11} /> Delete
-                    </button>
-                  )}
+                    {activeMenuId === msg.id && (
+                      <div
+                        className={`absolute top-9 z-30 min-w-[132px] rounded-2xl border border-white/10 bg-zinc-950/95 p-2 shadow-2xl backdrop-blur-xl ${msg.sender === 'user' ? 'right-0' : 'left-0'}`}
+                        onClick={(event) => event.stopPropagation()}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setReplyTarget(msg);
+                            cancelEditing();
+                            setActiveMenuId(null);
+                          }}
+                          className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-xs text-white/80 hover:bg-white/5"
+                        >
+                          <Reply size={13} /> Reply
+                        </button>
+                        {msg.userName === currentUser.name && !msg.deletedAt && msg.type === 'text' && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              startEditing(msg);
+                              setActiveMenuId(null);
+                            }}
+                            className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-xs text-white/80 hover:bg-white/5"
+                          >
+                            <Pencil size={13} /> Edit
+                          </button>
+                        )}
+                        {msg.userName === currentUser.name && !msg.deletedAt && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void deleteMessage(msg.id);
+                              setActiveMenuId(null);
+                            }}
+                            className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-xs text-red-300 hover:bg-white/5"
+                          >
+                            <Trash2 size={13} /> Delete
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
                 </div>
                 {msg.sender === 'user' && (
                   <span className="mt-1 text-[9px] uppercase tracking-widest text-white/30">
