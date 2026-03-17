@@ -6,6 +6,7 @@ import { Moment } from '../types';
 interface MomentCardProps {
   moment: Moment;
   isActive: boolean;
+  isScrollMuted?: boolean;
   shouldLoadMedia?: boolean;
   shouldPreloadMedia?: boolean;
   onDelete?: (id: string) => void;
@@ -15,6 +16,7 @@ interface MomentCardProps {
 export const MomentCard: React.FC<MomentCardProps> = ({
   moment,
   isActive,
+  isScrollMuted = false,
   shouldLoadMedia = true,
   shouldPreloadMedia = true,
   onDelete,
@@ -50,15 +52,18 @@ export const MomentCard: React.FC<MomentCardProps> = ({
     if (!shouldAttachMedia) return;
 
     if (videoRef.current) {
-      if (isActive && hasUserStartedPlayback) {
+      if (isScrollMuted) {
+        videoRef.current.pause();
+        setIsPaused(true);
+      } else if (isActive && hasUserStartedPlayback) {
         videoRef.current.play().catch(() => console.log("Autoplay blocked"));
         setIsPaused(false);
       } else {
         videoRef.current.pause();
-        setIsPaused(false);
+        setIsPaused(true);
       }
     }
-  }, [hasUserStartedPlayback, isActive, shouldAttachMedia]);
+  }, [hasUserStartedPlayback, isActive, isScrollMuted, shouldAttachMedia]);
 
   useEffect(() => {
     if (moment.type !== 'video') return;
@@ -202,7 +207,8 @@ export const MomentCard: React.FC<MomentCardProps> = ({
           className="h-full w-full object-cover"
           loop
           playsInline
-          preload={isActive ? 'auto' : shouldPreloadMedia ? 'metadata' : 'none'}
+          muted={isScrollMuted || !isActive}
+          preload={shouldPreloadMedia ? 'auto' : shouldLoadMedia ? 'metadata' : 'none'}
           poster={moment.thumbnailUrl || undefined}
           onTimeUpdate={handleTimeUpdate}
           onLoadedMetadata={handleLoadedMetadata}

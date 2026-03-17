@@ -9,7 +9,9 @@ import { MAX_MEDIA_UPLOAD_BYTES, uploadMediaFile } from './upload';
 
 const PROFILE_OVERRIDES_KEY = 'moments_profile_overrides';
 const SEEN_IDS_KEY = (userName: string) => `moments_seen_ids_${userName.toLowerCase()}`;
-const FEED_MEDIA_PRELOAD_DISTANCE = 2;
+const FEED_MEDIA_PRELOAD_DISTANCE = 5;
+const FEED_MEDIA_LOOKBEHIND = 1;
+const FEED_SCROLL_IDLE_MS = 180;
 
 const shuffleArray = <T,>(arr: T[]): T[] => {
   const copy = [...arr];
@@ -48,9 +50,11 @@ export default function App() {
   const containerRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const profileFileInputRef = useRef<HTMLInputElement>(null);
+  const scrollIdleTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [feedOrder, setFeedOrder] = useState<Moment[]>([]);
   const [seenIds, setSeenIds] = useState<Set<string>>(new Set());
   const [feedOrderInitialized, setFeedOrderInitialized] = useState(false);
+  const [isFeedScrolling, setIsFeedScrolling] = useState(false);
 
   const resetFeedView = () => {
     setViewMode('feed');
@@ -148,6 +152,15 @@ export default function App() {
   }, {} as Record<string, Moment[]>);
 
   const handleScroll = () => {
+    setIsFeedScrolling(true);
+    if (scrollIdleTimeoutRef.current) {
+      clearTimeout(scrollIdleTimeoutRef.current);
+    }
+    scrollIdleTimeoutRef.current = setTimeout(() => {
+      setIsFeedScrolling(false);
+      scrollIdleTimeoutRef.current = null;
+    }, FEED_SCROLL_IDLE_MS);
+
     if (containerRef.current) {
       const index = Math.round(containerRef.current.scrollTop / containerRef.current.clientHeight);
       if (index !== activeVideoIndex) {
@@ -170,7 +183,13 @@ export default function App() {
     const container = containerRef.current;
     if (container) {
       container.addEventListener('scroll', handleScroll);
-      return () => container.removeEventListener('scroll', handleScroll);
+      return () => {
+        container.removeEventListener('scroll', handleScroll);
+        if (scrollIdleTimeoutRef.current) {
+          clearTimeout(scrollIdleTimeoutRef.current);
+          scrollIdleTimeoutRef.current = null;
+        }
+      };
     }
   }, [activeVideoIndex]);
 
@@ -659,8 +678,9 @@ export default function App() {
                     <MomentCard 
                       moment={moment} 
                       isActive={index === activeVideoIndex} 
-                      shouldLoadMedia={Math.abs(index - activeVideoIndex) <= 1}
-                      shouldPreloadMedia={Math.abs(index - activeVideoIndex) <= FEED_MEDIA_PRELOAD_DISTANCE}
+                      isScrollMuted={isFeedScrolling}
+                      shouldLoadMedia={index >= activeVideoIndex - FEED_MEDIA_LOOKBEHIND && index <= activeVideoIndex + FEED_MEDIA_PRELOAD_DISTANCE}
+                      shouldPreloadMedia={index >= activeVideoIndex && index <= activeVideoIndex + FEED_MEDIA_PRELOAD_DISTANCE}
                       currentUserName={currentUser.name}
                       onDelete={(id) => {
                         setUploadedMoments(prev => prev.filter(m => m.id !== id));
