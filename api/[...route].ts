@@ -12,7 +12,7 @@ const DATA_MOMENTS = 'data/moments.json';
 const DATA_CHAT = 'data/chat-messages.json';
 const UPLOADS_DIR = path.join(process.cwd(), 'uploads');
 const BLOB_ACCESS = process.env.BLOB_ACCESS === 'private' ? 'private' : 'public';
-const DIRECT_UPLOAD_MAX_BYTES = 4 * 1024 * 1024;
+const DIRECT_UPLOAD_MAX_BYTES = 3 * 1024 * 1024;
 const MAX_MEDIA_UPLOAD_BYTES = 250 * 1024 * 1024;
 const SUPABASE_URL = process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL || '';
 const SUPABASE_SERVICE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_KEY || '';
@@ -529,6 +529,10 @@ export default async function handler(req: any, res: any) {
     return json(res, 404, { error: 'Not Found' });
   } catch (error) {
     console.error('API route error:', error);
+    const message = error instanceof Error ? error.message : 'Internal Server Error';
+    if (pathname.startsWith('/api/upload')) {
+      return json(res, 500, { error: message });
+    }
     return json(res, 500, { error: 'Internal Server Error' });
   }
 }
