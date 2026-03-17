@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { Heart, MapPin, Trash2, Pause, Play } from 'lucide-react';
+import { Heart, MapPin, Trash2, Pause, Play, Send } from 'lucide-react';
 import { Moment } from '../types';
 
 interface MomentCardProps {
@@ -13,6 +13,7 @@ interface MomentCardProps {
   shouldLoadMedia?: boolean;
   shouldPreloadMedia?: boolean;
   onDelete?: (id: string) => void;
+  onShareToChat?: (moment: Moment) => void;
   currentUserName?: string;
 }
 
@@ -26,6 +27,7 @@ export const MomentCard: React.FC<MomentCardProps> = ({
   shouldLoadMedia = true,
   shouldPreloadMedia = true,
   onDelete,
+  onShareToChat,
   currentUserName,
 }) => {
   const [liked, setLiked] = useState(moment.isLiked);
@@ -344,6 +346,20 @@ export const MomentCard: React.FC<MomentCardProps> = ({
                 {likesCount.toLocaleString()}
               </span>
             </button>
+
+            {moment.type === 'video' && onShareToChat && (
+              <>
+                <div className="h-4 w-px bg-white/10" />
+                <button
+                  onClick={() => onShareToChat(moment)}
+                  className="flex items-center gap-2 text-white/40 hover:text-white transition-colors"
+                  title="Share to live chat"
+                >
+                  <Send size={18} />
+                  <span className="text-[10px] uppercase tracking-widest font-bold">Share</span>
+                </button>
+              </>
+            )}
 
             {onDelete && canDelete && (
               <>

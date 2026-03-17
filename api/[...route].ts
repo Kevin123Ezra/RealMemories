@@ -469,6 +469,51 @@ export default async function handler(req: any, res: any) {
       return json(res, 200, { success: true });
     }
 
+    const chatMessageMatch = pathname.match(/^\/api\/chat\/messages\/([^/]+)$/);
+    if ((method === 'PUT' || method === 'DELETE') && chatMessageMatch) {
+      const messageId = decodeURIComponent(chatMessageMatch[1]);
+      const requestingUser = String(req.headers['x-user-name'] || '').toLowerCase().trim();
+      const messages = await readBlobJsonArray(DATA_CHAT);
+      const index = messages.findIndex((m: any) => m.id === messageId);
+
+      if (index < 0) {
+        return json(res, 404, { error: 'Message not found.' });
+      }
+
+      const ownerName = String(messages[index]?.userName || '').toLowerCase().trim();
+      if (!requestingUser || requestingUser !== ownerName) {
+        return json(res, 403, { error: 'You can only modify your own messages.' });
+      }
+
+      if (method === 'PUT') {
+        const body = await parseBody(req);
+        const nextText = String(body?.text || '').trim();
+        if (!nextText) {
+          return json(res, 400, { error: 'Message text cannot be empty.' });
+        }
+
+        messages[index] = {
+          ...messages[index],
+          text: nextText,
+          editedAt: new Date().toISOString(),
+        };
+      }
+
+      if (method === 'DELETE') {
+        messages[index] = {
+          ...messages[index],
+          type: 'text',
+          text: 'Message deleted',
+          mediaUrl: undefined,
+          deletedAt: new Date().toISOString(),
+          editedAt: undefined,
+        };
+      }
+
+      await writeBlobJsonArray(DATA_CHAT, messages);
+      return json(res, 200, { success: true, message: messages[index] });
+    }
+
     const likeMatch = pathname.match(/^\/api\/moments\/([^/]+)\/like$/);
     if (method === 'POST' && likeMatch) {
       const id = decodeURIComponent(likeMatch[1]);

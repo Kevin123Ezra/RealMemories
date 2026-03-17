@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react';
-import { Send, User, Image as ImageIcon, ChevronDown } from 'lucide-react';
+import { Send, User, Image as ImageIcon, ChevronDown, Reply, Pencil, Trash2, X } from 'lucide-react';
 import { ChatMessage, User as UserType } from '../types';
 import { motion, AnimatePresence } from 'motion/react';
 import { MAX_MEDIA_UPLOAD_BYTES, uploadMediaFile } from '../upload';
@@ -16,6 +16,9 @@ export const Chat: React.FC<ChatProps> = ({ currentUser }) => {
   const [unseenCount, setUnseenCount] = useState(0);
   const [isUploadingMedia, setIsUploadingMedia] = useState(false);
   const [isTabFocused, setIsTabFocused] = useState<boolean>(() => !document.hidden && document.hasFocus());
+  const [replyTarget, setReplyTarget] = useState<ChatMessage | null>(null);
+  const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
+  const [editingValue, setEditingValue] = useState('');
   const scrollRef = useRef<HTMLDivElement>(null);
   const chatFileRef = useRef<HTMLInputElement>(null);
 
@@ -102,6 +105,79 @@ export const Chat: React.FC<ChatProps> = ({ currentUser }) => {
     void persistSeen(last.id);
   };
 
+  const summarizeReply = (msg: ChatMessage) => {
+    if (msg.deletedAt) return 'Message deleted';
+    if (msg.type === 'image') return 'Image';
+    if (msg.type === 'video') return 'Video';
+    return (msg.text || '').trim() || 'Message';
+  };
+
+  const startEditing = (msg: ChatMessage) => {
+    setEditingMessageId(msg.id);
+    setEditingValue(msg.text || '');
+  };
+
+  const cancelEditing = () => {
+    setEditingMessageId(null);
+    setEditingValue('');
+  };
+
+  const saveEdit = async (messageId: string) => {
+    const nextText = editingValue.trim();
+    if (!nextText) return;
+
+    try {
+      const res = await fetch(`/api/chat/messages/${encodeURIComponent(messageId)}`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-user-name': currentUser.name,
+        },
+        body: JSON.stringify({ text: nextText }),
+      });
+
+      if (!res.ok) {
+        throw new Error(await res.text());
+      }
+
+      const payload = await res.json();
+      const updated = normalizeMessage(payload.message as ChatMessage);
+      setMessages((prev) => prev.map((m) => (m.id === messageId ? updated : m)));
+      cancelEditing();
+    } catch (err) {
+      console.error('Failed to edit message:', err);
+      alert('Failed to edit message.');
+    }
+  };
+
+  const deleteMessage = async (messageId: string) => {
+    try {
+      const res = await fetch(`/api/chat/messages/${encodeURIComponent(messageId)}`, {
+        method: 'DELETE',
+        headers: {
+          'x-user-name': currentUser.name,
+        },
+      });
+
+      if (!res.ok) {
+        throw new Error(await res.text());
+      }
+
+      const payload = await res.json();
+      const updated = normalizeMessage(payload.message as ChatMessage);
+      setMessages((prev) => prev.map((m) => (m.id === messageId ? updated : m)));
+      if (replyTarget?.id === messageId) {
+        setReplyTarget(null);
+      }
+      if (editingMessageId === messageId) {
+        cancelEditing();
+      }
+    } catch (err) {
+      console.error('Failed to delete message:', err);
+      alert('Failed to delete message.');
+    }
+  };
+
   useEffect(() => {
     const syncHistory = async () => {
       try {
@@ -143,10 +219,25 @@ export const Chat: React.FC<ChatProps> = ({ currentUser }) => {
       void syncHistory();
     }, 3000);
 
+    const onLocalMessage = (event: Event) => {
+      const detail = (event as CustomEvent<ChatMessage>).detail;
+      if (!detail?.id) return;
+      const normalized = normalizeMessage(detail);
+      setMessages((prev) => mergeMessages(prev, [normalized]));
+      void persistSeen(normalized.id);
+      setTimeout(() => {
+        if (scrollRef.current) {
+          scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+        }
+      }, 0);
+    };
+    window.addEventListener('moments-chat-message-sent', onLocalMessage as EventListener);
+
     return () => {
       window.removeEventListener('focus', onFocusSync);
       document.removeEventListener('visibilitychange', onFocusSync);
       clearInterval(timer);
+      window.removeEventListener('moments-chat-message-sent', onLocalMessage as EventListener);
     };
   }, [currentUser.name, seenStorageKey]);
 
@@ -180,10 +271,20 @@ export const Chat: React.FC<ChatProps> = ({ currentUser }) => {
     e.preventDefault();
     if (!inputValue.trim()) return;
 
+    const replyPayload = replyTarget
+      ? {
+          id: replyTarget.id,
+          userName: replyTarget.userName,
+          text: summarizeReply(replyTarget),
+          type: replyTarget.type,
+        }
+      : undefined;
+
     const newMessage: ChatMessage = {
       id: Date.now().toString(),
       text: inputValue,
       type: 'text',
+      replyTo: replyPayload,
       sender: 'user',
       userName: currentUser.name,
       userAvatar: currentUser.avatar,
@@ -199,6 +300,7 @@ export const Chat: React.FC<ChatProps> = ({ currentUser }) => {
     });
     void persistSeen(newMessage.id);
     setInputValue('');
+    setReplyTarget(null);
 
     setTimeout(() => {
       if (scrollRef.current) {
@@ -228,11 +330,21 @@ export const Chat: React.FC<ChatProps> = ({ currentUser }) => {
         throw new Error('Upload response did not include a media URL.');
       }
 
+      const replyPayload = replyTarget
+        ? {
+            id: replyTarget.id,
+            userName: replyTarget.userName,
+            text: summarizeReply(replyTarget),
+            type: replyTarget.type,
+          }
+        : undefined;
+
       const mediaMessage: ChatMessage = {
         id: `${Date.now()}-media`,
         type: file.type.startsWith('video/') ? 'video' : 'image',
         mediaUrl,
         text: inputValue.trim() || undefined,
+        replyTo: replyPayload,
         sender: 'user',
         userName: currentUser.name,
         userAvatar: currentUser.avatar,
@@ -248,6 +360,7 @@ export const Chat: React.FC<ChatProps> = ({ currentUser }) => {
       });
       await persistSeen(mediaMessage.id);
       setInputValue('');
+      setReplyTarget(null);
       setTimeout(() => {
         if (scrollRef.current) {
           scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
@@ -322,13 +435,81 @@ export const Chat: React.FC<ChatProps> = ({ currentUser }) => {
                       : 'bg-white/10 text-white border border-white/10 rounded-tl-none'
                   }`}
                 >
+                  {msg.replyTo && (
+                    <div className={`mb-2 rounded-lg px-2 py-1 text-[11px] ${msg.sender === 'user' ? 'bg-black/10 text-black/70' : 'bg-white/10 text-white/70'}`}>
+                      <div className="uppercase tracking-widest text-[9px] font-bold opacity-70">Replying to {msg.replyTo.userName || 'message'}</div>
+                      <div className="truncate">{msg.replyTo.text || (msg.replyTo.type === 'video' ? 'Video' : msg.replyTo.type === 'image' ? 'Image' : 'Message')}</div>
+                    </div>
+                  )}
                   {msg.type === 'image' && msg.mediaUrl && (
                     <img src={msg.mediaUrl} alt="chat upload" className="w-full max-w-[220px] rounded-xl mb-2" />
                   )}
                   {msg.type === 'video' && msg.mediaUrl && (
                     <video src={msg.mediaUrl} controls className="w-full max-w-[220px] rounded-xl mb-2" />
                   )}
-                  {msg.text}
+                  {editingMessageId === msg.id ? (
+                    <div className="space-y-2">
+                      <input
+                        type="text"
+                        value={editingValue}
+                        onChange={(e) => setEditingValue(e.target.value)}
+                        className={`w-full rounded-lg px-2 py-1 text-sm outline-none ${msg.sender === 'user' ? 'bg-black/10 text-black' : 'bg-white/10 text-white border border-white/20'}`}
+                      />
+                      <div className="flex items-center justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={cancelEditing}
+                          className={`text-[10px] uppercase tracking-widest ${msg.sender === 'user' ? 'text-black/60' : 'text-white/60'}`}
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => saveEdit(msg.id)}
+                          className={`text-[10px] uppercase tracking-widest font-bold ${msg.sender === 'user' ? 'text-black' : 'text-white'}`}
+                        >
+                          Save
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <>
+                      <span className={msg.deletedAt ? 'italic opacity-60' : ''}>{msg.text}</span>
+                      {msg.editedAt && !msg.deletedAt && (
+                        <span className="block mt-1 text-[9px] uppercase tracking-widest opacity-50">Edited</span>
+                      )}
+                    </>
+                  )}
+                </div>
+                <div className={`mt-1 flex items-center gap-2 ${msg.sender === 'user' ? 'justify-end' : 'justify-start'}`}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setReplyTarget(msg);
+                      cancelEditing();
+                    }}
+                    className="text-[9px] uppercase tracking-widest text-white/35 hover:text-white/70 flex items-center gap-1"
+                  >
+                    <Reply size={11} /> Reply
+                  </button>
+                  {msg.userName === currentUser.name && !msg.deletedAt && msg.type === 'text' && (
+                    <button
+                      type="button"
+                      onClick={() => startEditing(msg)}
+                      className="text-[9px] uppercase tracking-widest text-white/35 hover:text-white/70 flex items-center gap-1"
+                    >
+                      <Pencil size={11} /> Edit
+                    </button>
+                  )}
+                  {msg.userName === currentUser.name && !msg.deletedAt && (
+                    <button
+                      type="button"
+                      onClick={() => deleteMessage(msg.id)}
+                      className="text-[9px] uppercase tracking-widest text-red-400/70 hover:text-red-300 flex items-center gap-1"
+                    >
+                      <Trash2 size={11} /> Delete
+                    </button>
+                  )}
                 </div>
                 {msg.sender === 'user' && (
                   <span className="mt-1 text-[9px] uppercase tracking-widest text-white/30">
@@ -357,6 +538,21 @@ export const Chat: React.FC<ChatProps> = ({ currentUser }) => {
       </div>
 
       <form onSubmit={handleSend} className="p-6 border-t border-white/10">
+        {replyTarget && (
+          <div className="mb-3 rounded-xl border border-white/10 bg-white/5 px-3 py-2 flex items-start justify-between gap-3">
+            <div>
+              <p className="text-[9px] uppercase tracking-widest text-white/40 font-bold">Replying to {replyTarget.userName || 'message'}</p>
+              <p className="text-xs text-white/70 truncate max-w-[240px]">{summarizeReply(replyTarget)}</p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setReplyTarget(null)}
+              className="text-white/40 hover:text-white"
+            >
+              <X size={14} />
+            </button>
+          </div>
+        )}
         <div className="relative">
           <input
             ref={chatFileRef}

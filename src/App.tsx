@@ -100,6 +100,35 @@ export default function App() {
     }
   };
 
+  const handleShareVideoToChat = async (moment: Moment) => {
+    if (moment.type !== 'video' || !currentUser) return;
+
+    const sharedMessage = {
+      id: `${Date.now()}-share`,
+      type: 'video',
+      mediaUrl: moment.url,
+      text: moment.description ? `Shared from feed: ${moment.description}` : 'Shared from feed',
+      sender: 'user',
+      userName: currentUser.name,
+      userAvatar: currentUser.avatar,
+      timestamp: new Date().toISOString(),
+      seenBy: [currentUser.name],
+    };
+
+    try {
+      setIsChatOpen(true);
+      await fetch('/api/chat/messages', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(sharedMessage),
+      });
+      window.dispatchEvent(new CustomEvent('moments-chat-message-sent', { detail: sharedMessage }));
+    } catch (err) {
+      console.error('Failed to share video to chat:', err);
+      alert('Failed to share this video to chat.');
+    }
+  };
+
   const resetFeedView = () => {
     setViewMode('feed');
     setFilterType('all');
@@ -735,6 +764,7 @@ export default function App() {
                       shouldLoadMedia={index >= activeVideoIndex - FEED_MEDIA_LOOKBEHIND && index <= activeVideoIndex + FEED_MEDIA_PRELOAD_DISTANCE}
                       shouldPreloadMedia={index >= activeVideoIndex && index <= activeVideoIndex + FEED_MEDIA_PRELOAD_DISTANCE}
                       currentUserName={currentUser.name}
+                      onShareToChat={handleShareVideoToChat}
                       onDelete={(id) => {
                         setUploadedMoments(prev => prev.filter(m => m.id !== id));
                         setFeedOrder(prev => prev.filter(m => m.id !== id));
