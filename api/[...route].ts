@@ -170,10 +170,24 @@ const buildMediaObjectPath = (folder: string, originalName: string) => {
 
 const chunkObjectPath = (uploadId: string, chunkIndex: number) => `_chunks/${uploadId}/${String(chunkIndex).padStart(6, '0')}.part`;
 
+const ensureSupabaseBucket = async () => {
+  if (!supabase) return;
+  const { data: buckets } = await supabase.storage.listBuckets();
+  const exists = buckets?.some((b) => b.name === SUPABASE_BUCKET);
+  if (!exists) {
+    const { error } = await supabase.storage.createBucket(SUPABASE_BUCKET, { public: true });
+    if (error && error.message !== 'The resource already exists') {
+      throw new Error(`Failed to create Supabase bucket: ${error.message}`);
+    }
+  }
+};
+
 const uploadToSupabase = async (objectPath: string, fileBuffer: Buffer, contentType: string) => {
   if (!supabase) {
     throw new Error('Supabase Storage is not configured.');
   }
+
+  await ensureSupabaseBucket();
 
   const uploadResult = await supabase.storage
     .from(SUPABASE_BUCKET)
@@ -297,6 +311,8 @@ export default async function handler(req: any, res: any) {
       if (req.file.size > DIRECT_UPLOAD_MAX_BYTES) {
         return json(res, 413, { error: `Chunk size exceeds ${Math.round(DIRECT_UPLOAD_MAX_BYTES / (1024 * 1024))}MB.` });
       }
+
+      await ensureSupabaseBucket();
 
       const chunkPath = chunkObjectPath(uploadId, chunkIndex);
       const uploadResult = await supabase.storage
