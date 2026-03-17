@@ -12,6 +12,8 @@ const DATA_MOMENTS = 'data/moments.json';
 const DATA_CHAT = 'data/chat-messages.json';
 const UPLOADS_DIR = path.join(process.cwd(), 'uploads');
 const BLOB_ACCESS = process.env.BLOB_ACCESS === 'private' ? 'private' : 'public';
+const DIRECT_UPLOAD_MAX_BYTES = 4 * 1024 * 1024;
+const MAX_MEDIA_UPLOAD_BYTES = 250 * 1024 * 1024;
 const SUPABASE_URL = process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL || '';
 const SUPABASE_SERVICE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_KEY || '';
 const SUPABASE_BUCKET = process.env.SUPABASE_STORAGE_BUCKET || 'media';
@@ -151,6 +153,52 @@ const toBlobPathname = (value: string) => {
   }
 };
 
+const sanitizeFolder = (value: unknown, fallback = 'moments') => {
+  const requestedFolder = String(value || fallback).replace(/[^a-zA-Z0-9/_-]/g, '');
+  return requestedFolder ? requestedFolder.replace(/^\/+|\/+$/g, '') : fallback;
+};
+
+const buildMediaObjectPath = (folder: string, originalName: string) => {
+  const fileExtension = path.extname(originalName);
+  const safeBaseName = path
+    .basename(originalName, fileExtension)
+    .replace(/[^a-zA-Z0-9-_]/g, '-')
+    .slice(0, 60);
+
+  return `${folder}/${Date.now()}-${safeBaseName || 'upload'}${fileExtension}`;
+};
+
+const chunkObjectPath = (uploadId: string, chunkIndex: number) => `_chunks/${uploadId}/${String(chunkIndex).padStart(6, '0')}.part`;
+
+const uploadToSupabase = async (objectPath: string, fileBuffer: Buffer, contentType: string) => {
+  if (!supabase) {
+    throw new Error('Supabase Storage is not configured.');
+  }
+
+  const uploadResult = await supabase.storage
+    .from(SUPABASE_BUCKET)
+    .upload(objectPath, fileBuffer, {
+      contentType,
+      upsert: false,
+    });
+
+  if (uploadResult.error) {
+    throw new Error(`Supabase upload failed: ${uploadResult.error.message}`);
+  }
+
+  const { data: publicUrlData } = supabase.storage.from(SUPABASE_BUCKET).getPublicUrl(objectPath);
+  if (!publicUrlData?.publicUrl) {
+    throw new Error('Supabase public URL generation failed. Ensure bucket is public.');
+  }
+
+  return {
+    url: publicUrlData.publicUrl,
+    provider: 'supabase',
+    path: objectPath,
+    bucket: SUPABASE_BUCKET,
+  };
+};
+
 export default async function handler(req: any, res: any) {
   const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
   const pathname = url.pathname.replace(/\/+$/, '');
@@ -194,41 +242,24 @@ export default async function handler(req: any, res: any) {
       await runUpload(req, res);
       if (!req.file) return json(res, 400, { error: 'No file uploaded' });
 
-      const fileExtension = path.extname(req.file.originalname);
-      const safeBaseName = path
-        .basename(req.file.originalname, fileExtension)
-        .replace(/[^a-zA-Z0-9-_]/g, '-')
-        .slice(0, 60);
-      const requestedFolder = String(req.body?.folder || 'moments').replace(/[^a-zA-Z0-9/_-]/g, '');
-      const folder = requestedFolder ? requestedFolder.replace(/^\/+|\/+$/g, '') : 'moments';
-
-      if (supabase) {
-        const objectPath = `${folder}/${Date.now()}-${safeBaseName || 'upload'}${fileExtension}`;
-        const uploadResult = await supabase.storage
-          .from(SUPABASE_BUCKET)
-          .upload(objectPath, req.file.buffer, {
-            contentType: req.file.mimetype || 'application/octet-stream',
-            upsert: false,
-          });
-
-        if (uploadResult.error) {
-          throw new Error(`Supabase upload failed: ${uploadResult.error.message}`);
-        }
-
-        const { data: publicUrlData } = supabase.storage.from(SUPABASE_BUCKET).getPublicUrl(objectPath);
-        if (!publicUrlData?.publicUrl) {
-          throw new Error('Supabase public URL generation failed. Ensure bucket is public.');
-        }
-
-        return json(res, 200, {
-          url: publicUrlData.publicUrl,
-          provider: 'supabase',
-          path: objectPath,
-          bucket: SUPABASE_BUCKET,
+      if (req.file.size > DIRECT_UPLOAD_MAX_BYTES) {
+        return json(res, 413, {
+          error: `Single-request uploads are limited to ${Math.round(DIRECT_UPLOAD_MAX_BYTES / (1024 * 1024))}MB. Use chunked upload.`,
         });
       }
 
-      const blobFileName = `${folder}/${Date.now()}-${safeBaseName || 'upload'}${fileExtension}`;
+      const folder = sanitizeFolder(req.body?.folder, 'moments');
+
+      if (supabase) {
+        const objectPath = buildMediaObjectPath(folder, req.file.originalname);
+        return json(res, 200, await uploadToSupabase(
+          objectPath,
+          req.file.buffer,
+          req.file.mimetype || 'application/octet-stream',
+        ));
+      }
+
+      const blobFileName = buildMediaObjectPath(folder, req.file.originalname);
       const blob = await put(blobFileName, req.file.buffer, {
         access: BLOB_ACCESS,
         token: process.env.BLOB_READ_WRITE_TOKEN,
@@ -240,6 +271,89 @@ export default async function handler(req: any, res: any) {
         : blob.url;
 
       return json(res, 200, { url: mediaUrl, blobUrl: blob.url, provider: 'blob' });
+    }
+
+    if (method === 'POST' && pathname === '/api/upload/chunk') {
+      if (!supabase) {
+        return json(res, 400, { error: 'Chunked uploads require Supabase Storage configuration.' });
+      }
+
+      await runUpload(req, res);
+      if (!req.file) return json(res, 400, { error: 'No chunk uploaded' });
+
+      const uploadId = String(req.body?.uploadId || '').trim();
+      const chunkIndex = Number(req.body?.chunkIndex);
+      const totalChunks = Number(req.body?.totalChunks);
+      const totalSize = Number(req.body?.totalSize);
+
+      if (!uploadId || Number.isNaN(chunkIndex) || Number.isNaN(totalChunks) || chunkIndex < 0 || totalChunks <= 0) {
+        return json(res, 400, { error: 'Invalid chunk upload metadata.' });
+      }
+
+      if (!Number.isNaN(totalSize) && totalSize > MAX_MEDIA_UPLOAD_BYTES) {
+        return json(res, 413, { error: `Maximum upload size is ${Math.round(MAX_MEDIA_UPLOAD_BYTES / (1024 * 1024))}MB.` });
+      }
+
+      if (req.file.size > DIRECT_UPLOAD_MAX_BYTES) {
+        return json(res, 413, { error: `Chunk size exceeds ${Math.round(DIRECT_UPLOAD_MAX_BYTES / (1024 * 1024))}MB.` });
+      }
+
+      const chunkPath = chunkObjectPath(uploadId, chunkIndex);
+      const uploadResult = await supabase.storage
+        .from(SUPABASE_BUCKET)
+        .upload(chunkPath, req.file.buffer, {
+          contentType: 'application/octet-stream',
+          upsert: true,
+        });
+
+      if (uploadResult.error) {
+        throw new Error(`Chunk upload failed: ${uploadResult.error.message}`);
+      }
+
+      return json(res, 200, { success: true, chunkIndex, totalChunks });
+    }
+
+    if (method === 'POST' && pathname === '/api/upload/complete') {
+      if (!supabase) {
+        return json(res, 400, { error: 'Chunked uploads require Supabase Storage configuration.' });
+      }
+
+      const body = await parseBody(req);
+      const uploadId = String(body?.uploadId || '').trim();
+      const totalChunks = Number(body?.totalChunks);
+      const totalSize = Number(body?.totalSize);
+      const folder = sanitizeFolder(body?.folder, 'moments');
+      const originalName = String(body?.originalName || 'upload.bin');
+      const mimeType = String(body?.mimeType || 'application/octet-stream');
+
+      if (!uploadId || Number.isNaN(totalChunks) || totalChunks <= 0) {
+        return json(res, 400, { error: 'Invalid upload completion payload.' });
+      }
+
+      if (!Number.isNaN(totalSize) && totalSize > MAX_MEDIA_UPLOAD_BYTES) {
+        return json(res, 413, { error: `Maximum upload size is ${Math.round(MAX_MEDIA_UPLOAD_BYTES / (1024 * 1024))}MB.` });
+      }
+
+      const chunks: Buffer[] = [];
+      const chunkPaths: string[] = [];
+      for (let chunkIndex = 0; chunkIndex < totalChunks; chunkIndex += 1) {
+        const chunkPath = chunkObjectPath(uploadId, chunkIndex);
+        chunkPaths.push(chunkPath);
+
+        const { data, error } = await supabase.storage.from(SUPABASE_BUCKET).download(chunkPath);
+        if (error || !data) {
+          return json(res, 400, { error: `Missing chunk ${chunkIndex + 1} of ${totalChunks}.` });
+        }
+
+        chunks.push(Buffer.from(await data.arrayBuffer()));
+      }
+
+      const finalBuffer = Buffer.concat(chunks);
+      const objectPath = buildMediaObjectPath(folder, originalName);
+      const result = await uploadToSupabase(objectPath, finalBuffer, mimeType);
+      await supabase.storage.from(SUPABASE_BUCKET).remove(chunkPaths);
+
+      return json(res, 200, result);
     }
 
     if (method === 'GET' && pathname === '/api/chat/messages') {
@@ -300,9 +414,9 @@ export default async function handler(req: any, res: any) {
         return json(res, 403, { error: 'You can only delete your own moments.' });
       }
 
-      const createdAtMs = new Date(target.createdAt).getTime();
       const maxDeleteAgeMs = 3 * 24 * 60 * 60 * 1000;
-      if (!Number.isNaN(createdAtMs) && Date.now() - createdAtMs > maxDeleteAgeMs) {
+      const uploadedAtMs = target.uploadedAt ? new Date(target.uploadedAt).getTime() : Number.NaN;
+      if (target.uploadedAt && !Number.isNaN(uploadedAtMs) && Date.now() - uploadedAtMs > maxDeleteAgeMs) {
         return json(res, 403, { error: 'Moments older than 3 days cannot be deleted.' });
       }
 

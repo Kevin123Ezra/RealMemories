@@ -2,6 +2,7 @@ import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { Send, User, Image as ImageIcon, ChevronDown } from 'lucide-react';
 import { ChatMessage, User as UserType } from '../types';
 import { motion, AnimatePresence } from 'motion/react';
+import { MAX_MEDIA_UPLOAD_BYTES, uploadMediaFile } from '../upload';
 
 const CHAT_CACHE_KEY = 'moments_chat_cache';
 
@@ -213,24 +214,15 @@ export const Chat: React.FC<ChatProps> = ({ currentUser }) => {
       alert('Please upload an image or video.');
       return;
     }
+    if (file.size > MAX_MEDIA_UPLOAD_BYTES) {
+      alert(`File is too large. Maximum upload size is ${Math.round(MAX_MEDIA_UPLOAD_BYTES / (1024 * 1024))}MB.`);
+      e.target.value = '';
+      return;
+    }
 
     setIsUploadingMedia(true);
     try {
-      const formData = new FormData();
-      formData.append('file', file);
-      formData.append('folder', 'chat');
-
-      const uploadRes = await fetch('/api/upload', {
-        method: 'POST',
-        body: formData,
-      });
-
-      if (!uploadRes.ok) {
-        const errText = await uploadRes.text();
-        throw new Error(`Upload failed (${uploadRes.status}): ${errText}`);
-      }
-
-      const uploadJson = await uploadRes.json();
+      const uploadJson = await uploadMediaFile(file, 'chat');
       const mediaUrl = String(uploadJson.url || '');
       if (!mediaUrl) {
         throw new Error('Upload response did not include a media URL.');

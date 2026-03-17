@@ -23,8 +23,12 @@ export const MomentCard: React.FC<MomentCardProps> = ({ moment, isActive, onDele
   const videoRef = useRef<HTMLVideoElement>(null);
   const unfocusPauseTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isOwner = !!currentUserName && moment.user.name.toLowerCase() === currentUserName.toLowerCase();
-  const ageInMs = Date.now() - new Date(moment.createdAt).getTime();
-  const canDelete = isOwner && ageInMs <= 3 * 24 * 60 * 60 * 1000;
+  const uploadedAgeInMs = moment.uploadedAt ? Date.now() - new Date(moment.uploadedAt).getTime() : 0;
+  const canDelete = isOwner && (!moment.uploadedAt || uploadedAgeInMs <= 3 * 24 * 60 * 60 * 1000);
+  const capturedDate = new Date(moment.createdAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+  const uploadedDate = moment.uploadedAt
+    ? new Date(moment.uploadedAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
+    : null;
 
   const formatTime = (time: number) => {
     const minutes = Math.floor(time / 60);
@@ -266,8 +270,9 @@ export const MomentCard: React.FC<MomentCardProps> = ({ moment, isActive, onDele
             
             <div className="h-4 w-px bg-white/10" />
 
-            <div className="text-white/40 text-[10px] uppercase tracking-widest font-bold">
-              {new Date(moment.createdAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}
+            <div className="text-white/40 text-[10px] uppercase tracking-widest font-bold flex flex-col leading-tight">
+              <span>Captured {capturedDate}</span>
+              {uploadedDate && <span>Uploaded {uploadedDate}</span>}
             </div>
             
             <div className="h-4 w-px bg-white/10" />
