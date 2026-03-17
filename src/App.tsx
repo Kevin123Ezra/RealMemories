@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { MomentCard } from './components/MomentCard';
 import { Chat } from './components/Chat';
 import { LoginPage } from './components/LoginPage';
-import { Search, PlusSquare, X, Upload, MapPin as MapPinIcon, MessageSquare, LogOut, Image as ImageIcon, Video as VideoIcon, Calendar, Bell, ChevronUp, ChevronDown } from 'lucide-react';
+import { Search, PlusSquare, X, Upload, MapPin as MapPinIcon, MessageSquare, LogOut, Image as ImageIcon, Video as VideoIcon, Calendar, HardDrive, ChevronUp, ChevronDown } from 'lucide-react';
 import { Moment, User } from './types';
 import { motion, AnimatePresence } from 'motion/react';
 import { MAX_MEDIA_UPLOAD_BYTES, uploadMediaFile } from './upload';
@@ -23,6 +23,13 @@ const shuffleArray = <T,>(arr: T[]): T[] => {
 };
 
 const todayString = () => new Date().toISOString().slice(0, 10);
+const formatBytes = (bytes: number) => {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  const exponent = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
+  const value = bytes / (1024 ** exponent);
+  return `${value.toFixed(exponent === 0 ? 0 : 1)} ${units[exponent]}`;
+};
 
 export default function App() {
   const [currentUser, setCurrentUser] = useState<User | null>(null);
@@ -40,17 +47,18 @@ export default function App() {
   const [dateInputMode, setDateInputMode] = useState<'auto' | 'manual'>('manual');
   const [isUploading, setIsUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
-  const [subscribeUploads, setSubscribeUploads] = useState<boolean>(() => localStorage.getItem('moments_subscribe_uploads') === 'true');
-  const [uploadNotice, setUploadNotice] = useState<string>('');
   const [searchQuery, setSearchQuery] = useState('');
   const [isSearchOpen, setIsSearchOpen] = useState(false);
   const [isProfileModalOpen, setIsProfileModalOpen] = useState(false);
   const [gallerySortBy, setGallerySortBy] = useState<'date' | 'location'>('date');
   const [galleryMediaFilter, setGalleryMediaFilter] = useState<'all' | 'video' | 'image'>('all');
+  const [slideDirection, setSlideDirection] = useState<1 | -1>(1);
+  const [storageUsage, setStorageUsage] = useState<{ usedBytes: number; quotaBytes: number; remainingBytes: number } | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const profileFileInputRef = useRef<HTMLInputElement>(null);
   const scrollIdleTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const navigationLockRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [feedOrder, setFeedOrder] = useState<Moment[]>([]);
   const [seenIds, setSeenIds] = useState<Set<string>>(new Set());
   const [feedOrderInitialized, setFeedOrderInitialized] = useState(false);
@@ -66,6 +74,30 @@ export default function App() {
     if (!Number.isFinite(rawIndex)) return activeVideoIndex;
 
     return Math.max(0, Math.min(rawIndex, Math.max(0, feedMoments.length - 1)));
+  };
+
+  const fetchStorageUsage = async () => {
+    const res = await fetch('/api/storage/usage', { cache: 'no-store' });
+    if (!res.ok) {
+      throw new Error('Failed to load storage usage.');
+    }
+
+    const payload = await res.json() as { usedBytes?: number; quotaBytes?: number; remainingBytes?: number };
+    const usedBytes = Number(payload.usedBytes || 0);
+    const quotaBytes = Number(payload.quotaBytes || 0);
+    const remainingBytes = Number(payload.remainingBytes || Math.max(0, quotaBytes - usedBytes));
+    setStorageUsage({ usedBytes, quotaBytes, remainingBytes });
+    return { usedBytes, quotaBytes, remainingBytes };
+  };
+
+  const handleStorageClick = async () => {
+    try {
+      const usage = await fetchStorageUsage();
+      alert(`Storage Remaining: ${formatBytes(usage.remainingBytes)}\nUsed: ${formatBytes(usage.usedBytes)} / ${formatBytes(usage.quotaBytes)}`);
+    } catch (err) {
+      console.error('Failed to load storage usage:', err);
+      alert('Unable to load storage usage right now.');
+    }
   };
 
   const resetFeedView = () => {
@@ -104,7 +136,7 @@ export default function App() {
     setFeedRenderEpoch((prev) => prev + 1);
 
     try {
-      await refreshHomeFeed();
+      await Promise.all([refreshHomeFeed(), fetchStorageUsage()]);
     } catch (err) {
       console.error('Failed to refresh home feed:', err);
     }
@@ -180,20 +212,33 @@ export default function App() {
 
       const index = Math.round(containerRef.current.scrollTop / viewportHeight);
       if (!Number.isFinite(index)) return;
-
-      setActiveVideoIndex((prev) => (prev === index ? prev : index));
+      const bounded = Math.max(0, Math.min(index, Math.max(0, feedMoments.length - 1)));
+      setActiveVideoIndex((prev) => {
+        if (prev !== bounded) {
+          setSlideDirection(bounded > prev ? 1 : -1);
+        }
+        return prev === bounded ? prev : bounded;
+      });
     }
   };
 
   const scrollToFeedIndex = (index: number) => {
     if (!containerRef.current) return;
+    if (navigationLockRef.current) return;
+
+    const currentIndex = getCurrentFeedIndexFromScroll();
     const bounded = Math.max(0, Math.min(index, Math.max(0, feedMoments.length - 1)));
+    setSlideDirection(bounded > currentIndex ? 1 : -1);
     setIsFeedScrolling(false);
     setActiveVideoIndex(bounded);
     containerRef.current.scrollTo({
       top: bounded * containerRef.current.clientHeight,
-      behavior: 'auto',
+      behavior: 'smooth',
     });
+
+    navigationLockRef.current = setTimeout(() => {
+      navigationLockRef.current = null;
+    }, 180);
   };
 
   const stepFeedBy = (delta: number) => {
@@ -210,6 +255,10 @@ export default function App() {
         if (scrollIdleTimeoutRef.current) {
           clearTimeout(scrollIdleTimeoutRef.current);
           scrollIdleTimeoutRef.current = null;
+        }
+        if (navigationLockRef.current) {
+          clearTimeout(navigationLockRef.current);
+          navigationLockRef.current = null;
         }
       };
     }
@@ -274,8 +323,11 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    localStorage.setItem('moments_subscribe_uploads', String(subscribeUploads));
-  }, [subscribeUploads]);
+    if (!currentUser) return;
+    fetchStorageUsage().catch((err) => {
+      console.error('Failed to load storage usage:', err);
+    });
+  }, [currentUser]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Initialize randomized feed order once when both user and moments are ready.
   useEffect(() => {
@@ -301,32 +353,20 @@ export default function App() {
   }, [activeVideoIndex]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
-    if (!currentUser || !subscribeUploads) return;
+    const container = containerRef.current;
+    if (!container) return;
 
-    const timer = setInterval(async () => {
-      try {
-        const res = await fetch('/api/moments', { cache: 'no-store' });
-        const latest: Moment[] = await res.json();
+    const feedVideos = container.querySelectorAll('video[data-feed-video="true"]');
+    feedVideos.forEach((videoElement) => {
+      const node = videoElement as HTMLVideoElement;
+      const index = Number(node.dataset.feedIndex || '-1');
+      if (!Number.isFinite(index)) return;
 
-        const knownIds = new Set(uploadedMoments.map((m) => m.id));
-        const newOnes = latest.filter((m) => !knownIds.has(m.id));
-
-        if (newOnes.length > 0) {
-          setUploadedMoments(latest);
-                    setFeedOrder(prev => [...shuffleArray(newOnes), ...prev]);
-          const fromOthers = newOnes.filter((m) => m.user.name.toLowerCase() !== currentUser.name.toLowerCase());
-          if (fromOthers.length > 0) {
-            setUploadNotice(`${fromOthers[0].user.name} uploaded ${fromOthers.length > 1 ? `${fromOthers.length} moments` : 'a new moment'}`);
-            setTimeout(() => setUploadNotice(''), 3000);
-          }
-        }
-      } catch {
-        // No-op: polling is best effort.
+      if (isFeedScrolling || index !== activeVideoIndex) {
+        node.pause();
       }
-    }, 15000);
-
-    return () => clearInterval(timer);
-  }, [currentUser, subscribeUploads, uploadedMoments]);
+    });
+  }, [activeVideoIndex, isFeedScrolling]);
 
   const handleLogin = (user: User) => {
     const avatarOverride = getAvatarOverride(user.name);
@@ -524,11 +564,13 @@ export default function App() {
           </button>
 
           <button
-            onClick={() => setSubscribeUploads(prev => !prev)}
-            className={`w-10 h-10 md:w-12 md:h-12 rounded-full border flex items-center justify-center transition-all ${subscribeUploads ? 'bg-white text-black border-white' : 'text-white border-white/20 hover:border-white'}`}
-            title={subscribeUploads ? 'Upload notifications on' : 'Subscribe to upload notifications'}
+            onClick={handleStorageClick}
+            className="w-10 h-10 md:w-12 md:h-12 rounded-full border border-white/20 flex items-center justify-center text-white hover:border-emerald-300 hover:text-emerald-300 transition-all"
+            title={storageUsage
+              ? `Remaining: ${formatBytes(storageUsage.remainingBytes)}`
+              : 'Check storage usage'}
           >
-            <Bell size={18} />
+            <HardDrive size={18} />
           </button>
 
           <button
@@ -671,20 +713,6 @@ export default function App() {
         )}
       </AnimatePresence>
 
-      {/* Upload Notification Toast */}
-      <AnimatePresence>
-        {uploadNotice && (
-          <motion.div 
-            initial={{ opacity: 0, y: 20 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: 20 }}
-            className="fixed bottom-12 left-24 z-[110] bg-white text-black px-6 py-3 rounded-full font-bold text-sm shadow-2xl"
-          >
-            {uploadNotice}
-          </motion.div>
-        )}
-      </AnimatePresence>
-
       {/* Main Content Area */}
       <div className="order-1 md:order-2 flex-1 flex h-full relative overflow-hidden">
         {/* Video Feed / Gallery / Timeline */}
@@ -699,6 +727,8 @@ export default function App() {
                   <div key={`${feedRenderEpoch}-${moment.id}`} className="h-full w-full snap-start">
                     <MomentCard 
                       moment={moment} 
+                      feedIndex={index}
+                      slideDirection={slideDirection}
                       isActive={index === activeVideoIndex} 
                       shouldAutoplay
                       isScrollMuted={isFeedScrolling}

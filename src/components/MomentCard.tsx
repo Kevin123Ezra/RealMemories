@@ -5,6 +5,8 @@ import { Moment } from '../types';
 
 interface MomentCardProps {
   moment: Moment;
+  feedIndex?: number;
+  slideDirection?: 1 | -1;
   isActive: boolean;
   shouldAutoplay?: boolean;
   isScrollMuted?: boolean;
@@ -16,6 +18,8 @@ interface MomentCardProps {
 
 export const MomentCard: React.FC<MomentCardProps> = ({
   moment,
+  feedIndex = -1,
+  slideDirection = 1,
   isActive,
   shouldAutoplay = false,
   isScrollMuted = false,
@@ -112,18 +116,18 @@ export const MomentCard: React.FC<MomentCardProps> = ({
 
   const togglePlayPause = () => {
     if (!videoRef.current) return;
-    if (!hasUserStartedPlayback && !videoRef.current.paused) {
+    if (!hasUserStartedPlayback) {
       setHasUserStartedPlayback(true);
-      setIsPaused(false);
+      videoRef.current.muted = false;
+      if (videoRef.current.paused) {
+        videoRef.current.play().catch(() => console.log('Playback blocked'));
+      }
       return;
     }
     if (videoRef.current.paused) {
       videoRef.current.play().catch(() => console.log('Playback blocked'));
-      setIsPaused(false);
-      setHasUserStartedPlayback(true);
     } else {
       videoRef.current.pause();
-      setIsPaused(true);
     }
   };
 
@@ -208,18 +212,30 @@ export const MomentCard: React.FC<MomentCardProps> = ({
       {/* Media Element */}
       {moment.type === 'video' ? (
         shouldAttachMedia ? (
-        <video
-          ref={videoRef}
-          src={moment.url}
-          className="h-full w-full object-cover"
-          loop
-          playsInline
-          muted={isScrollMuted || !isActive || !hasUserStartedPlayback}
-          preload={shouldPreloadMedia ? 'auto' : shouldLoadMedia ? 'metadata' : 'none'}
-          poster={moment.thumbnailUrl || undefined}
-          onTimeUpdate={handleTimeUpdate}
-          onLoadedMetadata={handleLoadedMetadata}
-        />
+        <motion.div
+          key={`${moment.id}-${isActive ? 'active' : 'inactive'}`}
+          initial={{ y: isActive ? slideDirection * 36 : 0, opacity: isActive ? 0.85 : 1 }}
+          animate={{ y: 0, opacity: 1 }}
+          transition={{ duration: 0.24, ease: 'easeOut' }}
+          className="h-full w-full"
+        >
+          <video
+            ref={videoRef}
+            src={moment.url}
+            data-feed-video="true"
+            data-feed-index={String(feedIndex)}
+            className="h-full w-full object-cover"
+            loop
+            playsInline
+            muted={isScrollMuted || !isActive || !hasUserStartedPlayback}
+            preload={shouldPreloadMedia ? 'auto' : shouldLoadMedia ? 'metadata' : 'none'}
+            poster={moment.thumbnailUrl || undefined}
+            onTimeUpdate={handleTimeUpdate}
+            onLoadedMetadata={handleLoadedMetadata}
+            onPlay={() => setIsPaused(false)}
+            onPause={() => setIsPaused(true)}
+          />
+        </motion.div>
         ) : (
           <div className="h-full w-full bg-zinc-950 flex items-center justify-center text-white/30 text-[10px] uppercase tracking-[0.3em] font-bold">
             Loading Moment

@@ -17,6 +17,7 @@ const MAX_MEDIA_UPLOAD_BYTES = 250 * 1024 * 1024;
 const SUPABASE_URL = process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL || '';
 const SUPABASE_SERVICE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_KEY || '';
 const SUPABASE_BUCKET = process.env.SUPABASE_STORAGE_BUCKET || 'media';
+const SUPABASE_STORAGE_QUOTA_BYTES = Number(process.env.SUPABASE_STORAGE_QUOTA_BYTES || 1024 * 1024 * 1024);
 const HAS_SUPABASE_STORAGE = !!SUPABASE_URL && !!SUPABASE_SERVICE_KEY;
 const supabase = HAS_SUPABASE_STORAGE
   ? createClient(SUPABASE_URL, SUPABASE_SERVICE_KEY, {
@@ -169,6 +170,59 @@ const buildMediaObjectPath = (folder: string, originalName: string) => {
 };
 
 const chunkObjectPath = (uploadId: string, chunkIndex: number) => `_chunks/${uploadId}/${String(chunkIndex).padStart(6, '0')}.part`;
+
+const getBucketUsageBytes = async () => {
+  if (!supabase) {
+    throw new Error('Supabase Storage is not configured.');
+  }
+
+  await ensureSupabaseBucket();
+
+  const pendingFolders: string[] = [''];
+  let usageBytes = 0;
+
+  while (pendingFolders.length > 0) {
+    const currentPrefix = pendingFolders.pop() || '';
+    let offset = 0;
+    const limit = 100;
+
+    while (true) {
+      const { data, error } = await supabase.storage.from(SUPABASE_BUCKET).list(currentPrefix, {
+        limit,
+        offset,
+        sortBy: { column: 'name', order: 'asc' },
+      });
+
+      if (error) {
+        throw new Error(`Failed to read bucket usage: ${error.message}`);
+      }
+
+      if (!data || data.length === 0) {
+        break;
+      }
+
+      for (const item of data as any[]) {
+        const size = Number(item?.metadata?.size);
+        if (Number.isFinite(size)) {
+          usageBytes += size;
+          continue;
+        }
+
+        const folderName = String(item?.name || '').trim();
+        if (!folderName) continue;
+        pendingFolders.push(currentPrefix ? `${currentPrefix}/${folderName}` : folderName);
+      }
+
+      if (data.length < limit) {
+        break;
+      }
+
+      offset += data.length;
+    }
+  }
+
+  return usageBytes;
+};
 
 const ensureSupabaseBucket = async () => {
   if (!supabase) return;
@@ -370,6 +424,25 @@ export default async function handler(req: any, res: any) {
       await supabase.storage.from(SUPABASE_BUCKET).remove(chunkPaths);
 
       return json(res, 200, result);
+    }
+
+    if (method === 'GET' && pathname === '/api/storage/usage') {
+      if (!supabase) {
+        return json(res, 400, { error: 'Supabase Storage is not configured.' });
+      }
+
+      const usedBytes = await getBucketUsageBytes();
+      const quotaBytes = Number.isFinite(SUPABASE_STORAGE_QUOTA_BYTES)
+        ? Math.max(usedBytes, SUPABASE_STORAGE_QUOTA_BYTES)
+        : usedBytes;
+
+      return json(res, 200, {
+        provider: 'supabase',
+        bucket: SUPABASE_BUCKET,
+        usedBytes,
+        quotaBytes,
+        remainingBytes: Math.max(0, quotaBytes - usedBytes),
+      });
     }
 
     if (method === 'GET' && pathname === '/api/chat/messages') {
