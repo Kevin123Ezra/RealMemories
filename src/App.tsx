@@ -678,6 +678,7 @@ export default function App() {
                     <MomentCard 
                       moment={moment} 
                       isActive={index === activeVideoIndex} 
+                      shouldAutoplay={activeVideoIndex > 0}
                       isScrollMuted={isFeedScrolling}
                       shouldLoadMedia={index >= activeVideoIndex - FEED_MEDIA_LOOKBEHIND && index <= activeVideoIndex + FEED_MEDIA_PRELOAD_DISTANCE}
                       shouldPreloadMedia={index >= activeVideoIndex && index <= activeVideoIndex + FEED_MEDIA_PRELOAD_DISTANCE}

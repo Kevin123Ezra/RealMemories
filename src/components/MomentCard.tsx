@@ -6,6 +6,7 @@ import { Moment } from '../types';
 interface MomentCardProps {
   moment: Moment;
   isActive: boolean;
+  shouldAutoplay?: boolean;
   isScrollMuted?: boolean;
   shouldLoadMedia?: boolean;
   shouldPreloadMedia?: boolean;
@@ -16,6 +17,7 @@ interface MomentCardProps {
 export const MomentCard: React.FC<MomentCardProps> = ({
   moment,
   isActive,
+  shouldAutoplay = false,
   isScrollMuted = false,
   shouldLoadMedia = true,
   shouldPreloadMedia = true,
@@ -55,7 +57,7 @@ export const MomentCard: React.FC<MomentCardProps> = ({
       if (isScrollMuted) {
         videoRef.current.pause();
         setIsPaused(true);
-      } else if (isActive && hasUserStartedPlayback) {
+      } else if (isActive && (hasUserStartedPlayback || shouldAutoplay)) {
         videoRef.current.play().catch(() => console.log("Autoplay blocked"));
         setIsPaused(false);
       } else {
@@ -63,7 +65,7 @@ export const MomentCard: React.FC<MomentCardProps> = ({
         setIsPaused(true);
       }
     }
-  }, [hasUserStartedPlayback, isActive, isScrollMuted, shouldAttachMedia]);
+  }, [hasUserStartedPlayback, isActive, isScrollMuted, shouldAttachMedia, shouldAutoplay]);
 
   useEffect(() => {
     if (moment.type !== 'video') return;
