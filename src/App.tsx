@@ -11,7 +11,7 @@ const PROFILE_OVERRIDES_KEY = 'moments_profile_overrides';
 const SEEN_IDS_KEY = (userName: string) => `moments_seen_ids_${userName.toLowerCase()}`;
 const FEED_MEDIA_PRELOAD_DISTANCE = 5;
 const FEED_MEDIA_LOOKBEHIND = 1;
-const FEED_SCROLL_IDLE_MS = 180;
+const FEED_SCROLL_IDLE_MS = 90;
 
 const shuffleArray = <T,>(arr: T[]): T[] => {
   const copy = [...arr];
@@ -55,6 +55,18 @@ export default function App() {
   const [seenIds, setSeenIds] = useState<Set<string>>(new Set());
   const [feedOrderInitialized, setFeedOrderInitialized] = useState(false);
   const [isFeedScrolling, setIsFeedScrolling] = useState(false);
+  const [feedRenderEpoch, setFeedRenderEpoch] = useState(0);
+
+  const getCurrentFeedIndexFromScroll = () => {
+    if (!containerRef.current) return activeVideoIndex;
+    const viewportHeight = containerRef.current.clientHeight;
+    if (viewportHeight <= 0) return activeVideoIndex;
+
+    const rawIndex = Math.round(containerRef.current.scrollTop / viewportHeight);
+    if (!Number.isFinite(rawIndex)) return activeVideoIndex;
+
+    return Math.max(0, Math.min(rawIndex, Math.max(0, feedMoments.length - 1)));
+  };
 
   const resetFeedView = () => {
     setViewMode('feed');
@@ -89,6 +101,7 @@ export default function App() {
 
   const handleHomeClick = async () => {
     resetFeedView();
+    setFeedRenderEpoch((prev) => prev + 1);
 
     try {
       await refreshHomeFeed();
@@ -162,21 +175,30 @@ export default function App() {
     }, FEED_SCROLL_IDLE_MS);
 
     if (containerRef.current) {
-      const index = Math.round(containerRef.current.scrollTop / containerRef.current.clientHeight);
-      if (index !== activeVideoIndex) {
-        setActiveVideoIndex(index);
-      }
+      const viewportHeight = containerRef.current.clientHeight;
+      if (viewportHeight <= 0) return;
+
+      const index = Math.round(containerRef.current.scrollTop / viewportHeight);
+      if (!Number.isFinite(index)) return;
+
+      setActiveVideoIndex((prev) => (prev === index ? prev : index));
     }
   };
 
   const scrollToFeedIndex = (index: number) => {
     if (!containerRef.current) return;
     const bounded = Math.max(0, Math.min(index, Math.max(0, feedMoments.length - 1)));
+    setIsFeedScrolling(false);
     setActiveVideoIndex(bounded);
     containerRef.current.scrollTo({
       top: bounded * containerRef.current.clientHeight,
-      behavior: 'smooth',
+      behavior: 'auto',
     });
+  };
+
+  const stepFeedBy = (delta: number) => {
+    const currentIndex = getCurrentFeedIndexFromScroll();
+    scrollToFeedIndex(currentIndex + delta);
   };
 
   useEffect(() => {
@@ -191,7 +213,7 @@ export default function App() {
         }
       };
     }
-  }, [activeVideoIndex]);
+  }, []);
 
   useEffect(() => {
     if (feedMoments.length === 0) {
@@ -674,11 +696,11 @@ export default function App() {
             >
               {feedMoments.length > 0 ? (
                 feedMoments.map((moment, index) => (
-                  <div key={moment.id} className="h-full w-full snap-start">
+                  <div key={`${feedRenderEpoch}-${moment.id}`} className="h-full w-full snap-start">
                     <MomentCard 
                       moment={moment} 
                       isActive={index === activeVideoIndex} 
-                      shouldAutoplay={activeVideoIndex > 0}
+                      shouldAutoplay
                       isScrollMuted={isFeedScrolling}
                       shouldLoadMedia={index >= activeVideoIndex - FEED_MEDIA_LOOKBEHIND && index <= activeVideoIndex + FEED_MEDIA_PRELOAD_DISTANCE}
                       shouldPreloadMedia={index >= activeVideoIndex && index <= activeVideoIndex + FEED_MEDIA_PRELOAD_DISTANCE}
@@ -726,7 +748,7 @@ export default function App() {
                 <div className="pointer-events-none absolute right-4 md:right-8 top-1/2 -translate-y-1/2 z-40 flex flex-col gap-3">
                   <button
                     type="button"
-                    onClick={() => scrollToFeedIndex(activeVideoIndex - 1)}
+                    onClick={() => stepFeedBy(-1)}
                     disabled={activeVideoIndex <= 0}
                     className="pointer-events-auto w-11 h-11 rounded-full border border-white/20 bg-black/50 backdrop-blur-md text-white flex items-center justify-center disabled:opacity-30"
                     title="Previous"
@@ -735,7 +757,7 @@ export default function App() {
                   </button>
                   <button
                     type="button"
-                    onClick={() => scrollToFeedIndex(activeVideoIndex + 1)}
+                    onClick={() => stepFeedBy(1)}
                     disabled={activeVideoIndex >= feedMoments.length - 1}
                     className="pointer-events-auto w-11 h-11 rounded-full border border-white/20 bg-black/50 backdrop-blur-md text-white flex items-center justify-center disabled:opacity-30"
                     title="Next"
