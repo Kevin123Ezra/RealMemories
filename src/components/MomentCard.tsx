@@ -6,11 +6,20 @@ import { Moment } from '../types';
 interface MomentCardProps {
   moment: Moment;
   isActive: boolean;
+  shouldLoadMedia?: boolean;
+  shouldPreloadMedia?: boolean;
   onDelete?: (id: string) => void;
   currentUserName?: string;
 }
 
-export const MomentCard: React.FC<MomentCardProps> = ({ moment, isActive, onDelete, currentUserName }) => {
+export const MomentCard: React.FC<MomentCardProps> = ({
+  moment,
+  isActive,
+  shouldLoadMedia = true,
+  shouldPreloadMedia = true,
+  onDelete,
+  currentUserName,
+}) => {
   const [liked, setLiked] = useState(moment.isLiked);
   const [likesCount, setLikesCount] = useState(moment.likes);
   const [showHeartAnimation, setShowHeartAnimation] = useState(false);
@@ -29,6 +38,7 @@ export const MomentCard: React.FC<MomentCardProps> = ({ moment, isActive, onDele
   const uploadedDate = moment.uploadedAt
     ? new Date(moment.uploadedAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
     : null;
+  const shouldAttachMedia = shouldLoadMedia || shouldPreloadMedia || isActive;
 
   const formatTime = (time: number) => {
     const minutes = Math.floor(time / 60);
@@ -37,6 +47,8 @@ export const MomentCard: React.FC<MomentCardProps> = ({ moment, isActive, onDele
   };
 
   useEffect(() => {
+    if (!shouldAttachMedia) return;
+
     if (videoRef.current) {
       if (isActive && hasUserStartedPlayback) {
         videoRef.current.play().catch(() => console.log("Autoplay blocked"));
@@ -46,7 +58,7 @@ export const MomentCard: React.FC<MomentCardProps> = ({ moment, isActive, onDele
         setIsPaused(false);
       }
     }
-  }, [isActive, hasUserStartedPlayback]);
+  }, [hasUserStartedPlayback, isActive, shouldAttachMedia]);
 
   useEffect(() => {
     if (moment.type !== 'video') return;
@@ -183,15 +195,23 @@ export const MomentCard: React.FC<MomentCardProps> = ({ moment, isActive, onDele
     >
       {/* Media Element */}
       {moment.type === 'video' ? (
+        shouldAttachMedia ? (
         <video
           ref={videoRef}
           src={moment.url}
           className="h-full w-full object-cover"
           loop
           playsInline
+          preload={isActive ? 'auto' : shouldPreloadMedia ? 'metadata' : 'none'}
+          poster={moment.thumbnailUrl || undefined}
           onTimeUpdate={handleTimeUpdate}
           onLoadedMetadata={handleLoadedMetadata}
         />
+        ) : (
+          <div className="h-full w-full bg-zinc-950 flex items-center justify-center text-white/30 text-[10px] uppercase tracking-[0.3em] font-bold">
+            Loading Moment
+          </div>
+        )
       ) : (
         <motion.div 
           className="h-full w-full relative overflow-hidden"
@@ -199,12 +219,18 @@ export const MomentCard: React.FC<MomentCardProps> = ({ moment, isActive, onDele
           animate={{ scale: isActive ? 1 : 1.1 }}
           transition={{ duration: 10, ease: "linear" }}
         >
-          <img 
-            src={moment.url} 
-            alt={moment.description} 
-            className="h-full w-full object-cover"
-            referrerPolicy="no-referrer"
-          />
+          {shouldAttachMedia ? (
+            <img 
+              src={moment.url} 
+              alt={moment.description} 
+              className="h-full w-full object-cover"
+              loading={shouldPreloadMedia ? 'eager' : 'lazy'}
+              fetchPriority={isActive ? 'high' : 'auto'}
+              referrerPolicy="no-referrer"
+            />
+          ) : (
+            <div className="h-full w-full bg-zinc-950" />
+          )}
           {/* Subtle Ken Burns effect for images */}
           <motion.div 
             className="absolute inset-0 bg-black/10"
