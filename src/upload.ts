@@ -1,5 +1,5 @@
-export const DIRECT_UPLOAD_MAX_BYTES = 4 * 1024 * 1024;
-export const CHUNK_UPLOAD_BYTES = 4 * 1024 * 1024;
+export const DIRECT_UPLOAD_MAX_BYTES = 3 * 1024 * 1024;
+export const CHUNK_UPLOAD_BYTES = 3 * 1024 * 1024;
 export const MAX_MEDIA_UPLOAD_BYTES = 250 * 1024 * 1024;
 
 const createUploadId = () => {
