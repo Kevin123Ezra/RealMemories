@@ -112,6 +112,11 @@ export const MomentCard: React.FC<MomentCardProps> = ({
 
   const togglePlayPause = () => {
     if (!videoRef.current) return;
+    if (!hasUserStartedPlayback && !videoRef.current.paused) {
+      setHasUserStartedPlayback(true);
+      setIsPaused(false);
+      return;
+    }
     if (videoRef.current.paused) {
       videoRef.current.play().catch(() => console.log('Playback blocked'));
       setIsPaused(false);
@@ -209,7 +214,7 @@ export const MomentCard: React.FC<MomentCardProps> = ({
           className="h-full w-full object-cover"
           loop
           playsInline
-          muted={isScrollMuted || !isActive}
+          muted={isScrollMuted || !isActive || !hasUserStartedPlayback}
           preload={shouldPreloadMedia ? 'auto' : shouldLoadMedia ? 'metadata' : 'none'}
           poster={moment.thumbnailUrl || undefined}
           onTimeUpdate={handleTimeUpdate}
