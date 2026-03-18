@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { MomentCard } from './components/MomentCard';
 import { Chat } from './components/Chat';
 import { LoginPage } from './components/LoginPage';
-import { Search, PlusSquare, X, Upload, MapPin as MapPinIcon, MessageSquare, LogOut, Image as ImageIcon, Video as VideoIcon, Calendar, HardDrive, ChevronUp, ChevronDown } from 'lucide-react';
+import { Search, PlusSquare, X, Upload, MapPin as MapPinIcon, MessageSquare, LogOut, Image as ImageIcon, Video as VideoIcon, HardDrive, ChevronUp, ChevronDown } from 'lucide-react';
 import { Moment, User } from './types';
 import { motion, AnimatePresence } from 'motion/react';
 import { MAX_MEDIA_UPLOAD_BYTES, uploadMediaFile } from './upload';
@@ -39,7 +39,7 @@ export default function App() {
   const [isUploadModalOpen, setIsUploadModalOpen] = useState(false);
   const [uploadType, setUploadType] = useState<'video' | 'image' | 'mixed'>('video');
   const [isChatOpen, setIsChatOpen] = useState(true);
-  const [viewMode, setViewMode] = useState<'feed' | 'gallery' | 'timeline'>('feed');
+  const [viewMode, setViewMode] = useState<'feed' | 'gallery'>('gallery');
   const [filterType, setFilterType] = useState<'all' | 'video' | 'image'>('all');
   const [uploadFiles, setUploadFiles] = useState<File[]>([]);
   const [uploadDescription, setUploadDescription] = useState('');
@@ -277,6 +277,15 @@ export default function App() {
     acc[key].push(moment);
     return acc;
   }, {} as Record<string, Moment[]>);
+
+  const galleryDateGroups = Object.entries(
+    galleryMoments.reduce((acc, moment) => {
+      const dateKey = new Date(moment.createdAt).toISOString().slice(0, 10);
+      if (!acc[dateKey]) acc[dateKey] = [];
+      acc[dateKey].push(moment);
+      return acc;
+    }, {} as Record<string, Moment[]>),
+  ).sort((a, b) => new Date(b[0]).getTime() - new Date(a[0]).getTime());
 
   const openMomentInMainPanel = (momentId: string) => {
     const baseFeed = feedOrderInitialized ? feedOrder : uploadedMoments;
@@ -654,22 +663,19 @@ export default function App() {
         </button>
         
         <div className="desktop-sidebar-actions flex flex-row md:flex-col gap-4 md:gap-8 items-center md:items-center">
-          <button 
+          <button
             onClick={() => {
-              setDateInputMode('manual');
-              setUploadDate(todayString());
-              setIsUploadModalOpen(true);
+              if (viewMode === 'gallery') {
+                setViewMode('feed');
+              } else {
+                setGallerySortBy('date');
+                setViewMode('gallery');
+              }
             }}
-            className="w-10 h-10 md:w-12 md:h-12 rounded-full border border-white/20 flex items-center justify-center text-white hover:bg-white hover:text-black transition-all"
+            className={`w-10 h-10 md:w-12 md:h-12 rounded-full border flex items-center justify-center transition-all ${viewMode === 'gallery' ? 'bg-white text-black border-white' : 'text-white border-white/20 hover:border-white'}`}
+            title={viewMode === 'gallery' ? 'Switch to Feed' : 'Switch to Gallery'}
           >
-            <PlusSquare size={18} />
-          </button>
-          
-          <button 
-            onClick={() => setIsChatOpen(!isChatOpen)}
-            className={`w-10 h-10 md:w-12 md:h-12 rounded-full border flex items-center justify-center transition-all ${isChatOpen ? 'bg-white text-black border-white' : 'text-white border-white/20 hover:border-white'}`}
-          >
-            <MessageSquare size={18} />
+            <ImageIcon size={18} />
           </button>
 
           <button 
@@ -680,24 +686,26 @@ export default function App() {
           </button>
 
           <button 
-            onClick={() => setViewMode(viewMode === 'feed' ? 'gallery' : 'feed')}
-            className={`w-10 h-10 md:w-12 md:h-12 rounded-full border flex items-center justify-center transition-all ${viewMode === 'gallery' ? 'bg-white text-black border-white' : 'text-white border-white/20 hover:border-white'}`}
-            title={viewMode === 'feed' ? 'Switch to Gallery' : 'Switch to Feed'}
+            onClick={() => {
+              setDateInputMode('manual');
+              setUploadDate(todayString());
+              setIsUploadModalOpen(true);
+            }}
+            className="w-10 h-10 md:w-12 md:h-12 rounded-full border border-white/20 flex items-center justify-center text-white hover:bg-white hover:text-black transition-all"
           >
-            <ImageIcon size={18} />
+            <PlusSquare size={18} />
           </button>
 
           <button 
-            onClick={() => setViewMode(viewMode === 'timeline' ? 'feed' : 'timeline')}
-            className={`w-10 h-10 md:w-12 md:h-12 rounded-full border flex items-center justify-center transition-all ${viewMode === 'timeline' ? 'bg-white text-black border-white' : 'text-white border-white/20 hover:border-white'}`}
-            title="Timeline View"
+            onClick={() => setIsChatOpen(!isChatOpen)}
+            className={`w-10 h-10 md:w-12 md:h-12 rounded-full border flex items-center justify-center transition-all ${isChatOpen ? 'bg-white text-black border-white' : 'text-white border-white/20 hover:border-white'}`}
           >
-            <Calendar size={18} />
+            <MessageSquare size={18} />
           </button>
 
           <button
             onClick={handleStorageClick}
-            className="w-10 h-10 md:w-12 md:h-12 rounded-full border border-white/20 flex items-center justify-center text-white hover:border-emerald-300 hover:text-emerald-300 transition-all"
+            className="hidden md:flex w-10 h-10 md:w-12 md:h-12 rounded-full border border-white/20 items-center justify-center text-white hover:border-emerald-300 hover:text-emerald-300 transition-all"
             title={storageUsage
               ? `Remaining: ${formatBytes(storageUsage.remainingBytes)}`
               : 'Check storage usage'}
@@ -711,14 +719,6 @@ export default function App() {
             title="Profile"
           >
             <img src={currentUser.avatar} alt={currentUser.name} className="w-full h-full object-cover" />
-          </button>
-
-          <button 
-            onClick={handleLogout}
-            className="w-10 h-10 md:w-12 md:h-12 rounded-full border border-white/20 flex items-center justify-center text-white/40 hover:text-red-500 hover:border-red-500 transition-all md:mt-auto"
-            title="Sign Out"
-          >
-            <LogOut size={18} />
           </button>
         </div>
       </div>
@@ -801,6 +801,15 @@ export default function App() {
                     <p className="text-white text-3xl font-light mt-2">{totalLikesReceived}</p>
                   </div>
                 </div>
+
+                <button
+                  type="button"
+                  onClick={handleLogout}
+                  className="w-full rounded-2xl border border-red-500/40 bg-red-500/10 px-5 py-4 text-red-300 hover:bg-red-500/20 transition-colors text-[10px] uppercase tracking-[0.25em] font-bold flex items-center justify-center gap-2"
+                >
+                  <LogOut size={14} />
+                  Sign Out
+                </button>
               </div>
             </motion.div>
           </motion.div>
@@ -1006,7 +1015,7 @@ export default function App() {
                 </div>
               )}
             </div>
-          ) : viewMode === 'gallery' ? (
+          ) : (
             <div className="h-full w-full overflow-y-auto p-4 md:p-10 bg-zinc-950 no-scrollbar">
               <div className="max-w-7xl mx-auto">
                 <div className="flex items-center justify-between mb-12">
@@ -1082,125 +1091,64 @@ export default function App() {
                     ))}
                   </div>
                 ) : (
-                  <div className="grid grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 md:gap-8">
-                    {galleryMoments.map((moment, index) => (
-                      <motion.div
-                        key={moment.id}
-                        initial={{ opacity: 0, y: 20 }}
-                        animate={{ opacity: 1, y: 0 }}
-                        transition={{ delay: index * 0.05 }}
-                        onClick={() => {
-                          const feedIndex = feedMoments.findIndex((m) => m.id === moment.id);
-                          if (feedIndex < 0) return;
-                          setViewMode('feed');
-                          scrollToFeedIndex(feedIndex);
-                        }}
-                        className="aspect-[3/4] relative rounded-3xl overflow-hidden cursor-pointer group"
-                      >
-                        {moment.type === 'video' ? (
-                          <video src={moment.url} className="w-full h-full object-cover" muted />
-                        ) : (
-                          <img src={moment.url} className="w-full h-full object-cover transition-transform duration-700 group-hover:scale-110" referrerPolicy="no-referrer" />
-                        )}
-                        <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex flex-col justify-end p-6">
-                          <p className="text-white text-xs font-bold uppercase tracking-widest mb-1">@{moment.user.name}</p>
-                          <p className="text-white/60 text-[10px] line-clamp-2">{moment.description}</p>
+                  <div className="space-y-16 max-w-4xl mx-auto">
+                    {galleryDateGroups.map(([dateKey, moments], dateIndex) => (
+                      <div key={dateKey} className="relative pl-8 md:pl-12 border-l border-white/10">
+                        <div className="absolute left-[-5px] top-0 w-[9px] h-[9px] rounded-full bg-emerald-400 shadow-[0_0_10px_rgba(52,211,153,0.5)]" />
+
+                        <h2 className="text-white/40 text-[10px] uppercase tracking-[0.3em] font-bold mb-6">
+                          {new Date(`${dateKey}T12:00:00`).toLocaleDateString('en-US', {
+                            month: 'long',
+                            day: 'numeric',
+                            year: 'numeric',
+                          })}
+                        </h2>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-6">
+                          {(moments as Moment[]).map((moment, mIndex) => (
+                            <motion.div
+                              key={moment.id}
+                              initial={{ opacity: 0, x: -20 }}
+                              animate={{ opacity: 1, x: 0 }}
+                              transition={{ delay: (dateIndex * 0.08) + (mIndex * 0.04) }}
+                              onClick={() => {
+                                const feedIndex = feedMoments.findIndex((m) => m.id === moment.id);
+                                if (feedIndex < 0) return;
+                                setViewMode('feed');
+                                scrollToFeedIndex(feedIndex);
+                              }}
+                              className="bg-white/5 rounded-3xl overflow-hidden border border-white/5 hover:border-white/20 transition-all cursor-pointer group"
+                            >
+                              <div className="aspect-video relative overflow-hidden">
+                                {moment.type === 'video' ? (
+                                  <video src={moment.url} className="w-full h-full object-cover" muted />
+                                ) : (
+                                  <img src={moment.url} className="w-full h-full object-cover transition-transform duration-700 group-hover:scale-110" referrerPolicy="no-referrer" />
+                                )}
+                                <div className="absolute top-4 right-4 px-3 py-1 rounded-full bg-black/50 backdrop-blur-md text-[8px] text-white uppercase tracking-widest font-bold">
+                                  {moment.type}
+                                </div>
+                              </div>
+                              <div className="p-6">
+                                <div className="flex items-center gap-2 mb-3">
+                                  <img src={moment.user.avatar} className="w-5 h-5 rounded-full border border-white/10" referrerPolicy="no-referrer" />
+                                  <span className="text-white/60 text-[10px] font-bold uppercase tracking-widest">@{moment.user.name}</span>
+                                </div>
+                                <p className="text-white text-sm font-light line-clamp-2 mb-4">{moment.description}</p>
+                                <div className="flex items-center gap-2 text-white/20 text-[10px] uppercase tracking-widest font-bold">
+                                  <MapPinIcon size={12} className="text-emerald-400" />
+                                  {moment.location}
+                                </div>
+                              </div>
+                            </motion.div>
+                          ))}
                         </div>
-                        {moment.type === 'video' && (
-                          <div className="absolute top-4 right-4 w-8 h-8 rounded-full bg-black/50 backdrop-blur-md flex items-center justify-center">
-                            <VideoIcon size={14} className="text-white" />
-                          </div>
-                        )}
-                      </motion.div>
+                      </div>
                     ))}
                   </div>
                 )}
             </div>
           </div>
-          ) : (
-            <div className="h-full w-full overflow-y-auto p-4 md:p-10 bg-zinc-950 no-scrollbar">
-              <div className="max-w-4xl mx-auto">
-                <div className="flex items-center justify-between mb-12">
-                  <h1 className="text-white text-4xl md:text-6xl font-light tracking-tighter italic serif">Timeline</h1>
-                  <button 
-                    onClick={() => setViewMode('feed')}
-                    className="text-white/40 hover:text-white text-[10px] uppercase tracking-[0.2em] font-bold border border-white/10 px-6 py-3 rounded-full transition-all"
-                  >
-                    Back to Feed
-                  </button>
-                </div>
-                
-                <div className="space-y-16">
-                  {Object.entries(
-                    filteredMoments.reduce((acc, moment) => {
-                      const dateKey = new Date(moment.createdAt).toISOString().slice(0, 10);
-                      if (!acc[dateKey]) acc[dateKey] = [];
-                      acc[dateKey].push(moment);
-                      return acc;
-                    }, {} as Record<string, Moment[]>)
-                  ).sort((a, b) => new Date(b[0]).getTime() - new Date(a[0]).getTime()).map(([dateKey, moments]: [string, any], dateIndex) => (
-                    <div key={dateKey} className="relative pl-8 md:pl-12 border-l border-white/10">
-                      <div className="absolute left-[-5px] top-0 w-[9px] h-[9px] rounded-full bg-emerald-400 shadow-[0_0_10px_rgba(52,211,153,0.5)]" />
-                      
-                      <h2 className="text-white/40 text-[10px] uppercase tracking-[0.3em] font-bold mb-6">
-                        {new Date(`${dateKey}T12:00:00`).toLocaleDateString('en-US', {
-                          month: 'long',
-                          day: 'numeric',
-                          year: 'numeric',
-                        })}
-                      </h2>
-                      
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-6">
-                        {(moments as Moment[]).map((moment, mIndex) => (
-                          <motion.div
-                            key={moment.id}
-                            initial={{ opacity: 0, x: -20 }}
-                            animate={{ opacity: 1, x: 0 }}
-                            transition={{ delay: (dateIndex * 0.1) + (mIndex * 0.05) }}
-                            onClick={() => {
-                              const globalIndex = feedMoments.findIndex(m => m.id === moment.id);
-                              setViewMode('feed');
-                              setActiveVideoIndex(globalIndex);
-                              setTimeout(() => {
-                                if (containerRef.current) {
-                                  containerRef.current.scrollTo({
-                                    top: globalIndex * containerRef.current.clientHeight,
-                                    behavior: 'smooth'
-                                  });
-                                }
-                              }, 100);
-                            }}
-                            className="bg-white/5 rounded-3xl overflow-hidden border border-white/5 hover:border-white/20 transition-all cursor-pointer group"
-                          >
-                            <div className="aspect-video relative overflow-hidden">
-                              {moment.type === 'video' ? (
-                                <video src={moment.url} className="w-full h-full object-cover" muted />
-                              ) : (
-                                <img src={moment.url} className="w-full h-full object-cover transition-transform duration-700 group-hover:scale-110" referrerPolicy="no-referrer" />
-                              )}
-                              <div className="absolute top-4 right-4 px-3 py-1 rounded-full bg-black/50 backdrop-blur-md text-[8px] text-white uppercase tracking-widest font-bold">
-                                {moment.type}
-                              </div>
-                            </div>
-                            <div className="p-6">
-                              <div className="flex items-center gap-2 mb-3">
-                                <img src={moment.user.avatar} className="w-5 h-5 rounded-full border border-white/10" referrerPolicy="no-referrer" />
-                                <span className="text-white/60 text-[10px] font-bold uppercase tracking-widest">@{moment.user.name}</span>
-                              </div>
-                              <p className="text-white text-sm font-light line-clamp-2 mb-4">{moment.description}</p>
-                              <div className="flex items-center gap-2 text-white/20 text-[10px] uppercase tracking-widest font-bold">
-                                <MapPinIcon size={12} className="text-emerald-400" />
-                                {moment.location}
-                              </div>
-                            </div>
-                          </motion.div>
-                        ))}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            </div>
           )}
         </div>
 
