@@ -51,10 +51,12 @@ export default function App() {
   const [searchQuery, setSearchQuery] = useState('');
   const [isSearchOpen, setIsSearchOpen] = useState(false);
   const [isProfileModalOpen, setIsProfileModalOpen] = useState(false);
+  const [isStorageModalOpen, setIsStorageModalOpen] = useState(false);
   const [gallerySortBy, setGallerySortBy] = useState<'date' | 'location'>('date');
   const [galleryMediaFilter, setGalleryMediaFilter] = useState<'all' | 'video' | 'image'>('all');
   const [slideDirection, setSlideDirection] = useState<1 | -1>(1);
   const [storageUsage, setStorageUsage] = useState<{ usedBytes: number; quotaBytes: number; remainingBytes: number } | null>(null);
+  const [activeVideoLoading, setActiveVideoLoading] = useState(false);
   const [feedStatusNotice, setFeedStatusNotice] = useState('');
   const containerRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -113,40 +115,20 @@ export default function App() {
 
   const handleStorageClick = async () => {
     try {
-      const usage = await fetchStorageUsage();
-      alert(`Storage Remaining: ${formatBytes(usage.remainingBytes)}\nUsed: ${formatBytes(usage.usedBytes)} / ${formatBytes(usage.quotaBytes)}`);
+      await fetchStorageUsage();
+      setIsStorageModalOpen(true);
     } catch (err) {
       console.error('Failed to load storage usage:', err);
       alert('Unable to load storage usage right now.');
     }
   };
 
-  const handleShareVideoToChat = async (moment: Moment) => {
-    if (moment.type !== 'video' || !currentUser) return;
+  const handleShareVideoToChat = (moment: Moment) => {
+    if (!currentUser) return;
 
-    const sharedMessage = {
-      id: `${Date.now()}-share`,
-      type: 'video',
-      mediaUrl: moment.url,
-      text: moment.description ? `Shared from feed: ${moment.description}` : 'Shared from feed',
-      sender: 'user',
-      userName: currentUser.name,
-      userAvatar: currentUser.avatar,
-      timestamp: new Date().toISOString(),
-      seenBy: [currentUser.name],
-    };
-
-    try {
-      setIsChatOpen(true);
-      await fetch('/api/chat/messages', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(sharedMessage),
-      });
-      window.dispatchEvent(new CustomEvent('moments-chat-message-sent', { detail: sharedMessage }));
-    } catch (err) {
-      console.error('Failed to share video to chat:', err);
-      alert('Failed to share this video to chat.');
+    const videoIndex = feedMoments.findIndex(m => m.id === moment.id);
+    if (videoIndex >= 0) {
+      scrollToFeedIndex(videoIndex);
     }
   };
 
@@ -758,6 +740,74 @@ export default function App() {
           </motion.div>
         )}
       </AnimatePresence>
+
+      {/* Storage Modal */}
+      <AnimatePresence>
+        {isStorageModalOpen && storageUsage && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-[105] bg-black/90 backdrop-blur-xl flex items-center justify-center p-4"
+            onClick={() => setIsStorageModalOpen(false)}
+          >
+            <motion.div
+              initial={{ scale: 0.95, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.95, opacity: 0 }}
+              className="bg-black w-full max-w-xl border border-white/10 rounded-[28px] shadow-2xl overflow-hidden"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between p-6 border-b border-white/10">
+                <div>
+                  <h2 className="text-white text-2xl md:text-3xl font-light tracking-tighter italic serif">Storage</h2>
+                  <p className="text-white/40 text-[10px] uppercase tracking-[0.2em] font-bold mt-1">Cloud storage usage</p>
+                </div>
+                <button
+                  onClick={() => setIsStorageModalOpen(false)}
+                  className="w-10 h-10 rounded-full border border-white/10 flex items-center justify-center text-white/40 hover:text-white hover:border-white transition-all"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+
+              <div className="p-6 md:p-8 space-y-6">
+                {/* Storage Progress Bar */}
+                <div>
+                  <div className="flex items-baseline justify-between mb-3">
+                    <p className="text-white/40 text-[10px] uppercase tracking-[0.2em] font-bold">Used</p>
+                    <p className="text-white text-lg font-light">{formatBytes(storageUsage.usedBytes)}</p>
+                  </div>
+                  <div className="w-full h-2 rounded-full bg-white/10 overflow-hidden border border-white/5">
+                    <div 
+                      className="h-full bg-gradient-to-r from-emerald-500 to-emerald-400 transition-all duration-300"
+                      style={{ width: `${(storageUsage.usedBytes / storageUsage.quotaBytes) * 100}%` }}
+                    />
+                  </div>
+                </div>
+
+                {/* Storage Stats Grid */}
+                <div className="grid grid-cols-2 gap-3 md:gap-4">
+                  <div className="rounded-2xl border border-white/10 bg-white/5 p-4">
+                    <p className="text-white/40 text-[10px] uppercase tracking-[0.2em] font-bold">Total Quota</p>
+                    <p className="text-white text-3xl font-light mt-2">{formatBytes(storageUsage.quotaBytes)}</p>
+                  </div>
+                  <div className="rounded-2xl border border-white/10 bg-white/5 p-4">
+                    <p className="text-white/40 text-[10px] uppercase tracking-[0.2em] font-bold">Remaining</p>
+                    <p className="text-emerald-400 text-3xl font-light mt-2">{formatBytes(storageUsage.remainingBytes)}</p>
+                  </div>
+                </div>
+
+                {/* Percentage Info */}
+                <div className="rounded-2xl border border-white/10 bg-white/5 p-4">
+                  <p className="text-white/40 text-[10px] uppercase tracking-[0.2em] font-bold mb-2">Usage</p>
+                  <p className="text-white text-2xl font-light">{((storageUsage.usedBytes / storageUsage.quotaBytes) * 100).toFixed(1)}%</p>
+                </div>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
         {isSearchOpen && (
           <motion.div 
             initial={{ opacity: 0, y: -20 }}
@@ -833,6 +883,7 @@ export default function App() {
                       shouldPreloadMedia={index >= activeVideoIndex && index <= activeVideoIndex + FEED_MEDIA_PRELOAD_DISTANCE}
                       currentUserName={currentUser.name}
                       onShareToChat={handleShareVideoToChat}
+                      onVideoLoadingChange={index === activeVideoIndex ? setActiveVideoLoading : undefined}
                       onDelete={(id) => {
                         setUploadedMoments(prev => prev.filter(m => m.id !== id));
                         setFeedOrder(prev => prev.filter(m => m.id !== id));
@@ -877,7 +928,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => stepFeedBy(-1)}
-                    disabled={activeVideoIndex <= 0}
+                    disabled={activeVideoIndex <= 0 || activeVideoLoading}
                     className="pointer-events-auto w-11 h-11 rounded-full border border-white/20 bg-black/50 backdrop-blur-md text-white flex items-center justify-center disabled:opacity-30"
                     title="Previous"
                   >
@@ -886,7 +937,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => stepFeedBy(1)}
-                    disabled={activeVideoIndex >= feedMoments.length - 1}
+                    disabled={activeVideoIndex >= feedMoments.length - 1 || activeVideoLoading}
                     className="pointer-events-auto w-11 h-11 rounded-full border border-white/20 bg-black/50 backdrop-blur-md text-white flex items-center justify-center disabled:opacity-30"
                     title="Next"
                   >
