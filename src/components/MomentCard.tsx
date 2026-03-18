@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { Heart, MapPin, Trash2, Pause, Play, Send, LoaderCircle } from 'lucide-react';
+import { Heart, MapPin, Trash2, Play, Send, LoaderCircle } from 'lucide-react';
 import { Moment } from '../types';
 
 interface MomentCardProps {
@@ -442,7 +442,7 @@ export const MomentCard: React.FC<MomentCardProps> = ({
         )}
       </AnimatePresence>
 
-      {moment.type === 'video' && (
+      {moment.type === 'video' && isPaused && (
         <button
           type="button"
           onClick={(e) => {
@@ -450,9 +450,9 @@ export const MomentCard: React.FC<MomentCardProps> = ({
             togglePlayPause();
           }}
           className="absolute z-40 w-16 h-16 md:w-20 md:h-20 rounded-full bg-black/45 border border-white/30 text-white flex items-center justify-center hover:bg-black/60 transition-all"
-          title={isPaused ? 'Play' : 'Pause'}
+          title="Play"
         >
-          {isPaused ? <Play size={30} /> : <Pause size={30} />}
+          <Play size={30} />
         </button>
       )}
     </div>
