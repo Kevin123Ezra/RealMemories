@@ -703,7 +703,7 @@ export default function App() {
   return (
     <div className="relative h-screen w-full bg-black overflow-hidden font-sans flex flex-col md:flex-row">
       {/* Navigation - Left Rail (Desktop) / Bottom Bar (Mobile) */}
-      <div className="desktop-sidebar order-2 md:order-1 w-full md:w-20 h-16 md:h-full border-t md:border-t-0 md:border-r border-white/10 flex flex-row md:flex-col items-center md:items-center justify-center py-0 md:py-8 z-50 bg-black">
+      <div className="desktop-sidebar fixed inset-x-0 bottom-0 md:static order-2 md:order-1 w-full md:w-20 h-16 md:h-full border-t md:border-t-0 md:border-r border-white/10 flex flex-row md:flex-col items-center md:items-center justify-center py-0 md:py-8 pb-[env(safe-area-inset-bottom)] md:pb-8 z-[95] bg-black">
         <button
           type="button"
           onClick={handleHomeClick}
@@ -987,7 +987,7 @@ export default function App() {
       </AnimatePresence>
 
       {/* Main Content Area */}
-      <div className="order-1 md:order-2 flex-1 flex h-full relative overflow-hidden">
+      <div className="order-1 md:order-2 flex-1 flex h-full relative overflow-hidden pb-[calc(4rem+env(safe-area-inset-bottom))] md:pb-0">
         {/* Video Feed / Gallery / Timeline */}
         <div className="flex-1 h-full relative">
           {viewMode === 'feed' ? (

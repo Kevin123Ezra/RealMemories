@@ -45,7 +45,7 @@ body {
 @media (min-width: 768px) {
   .desktop-sidebar {
     flex-direction: column !important;
-    align-items: stretch !important;
+    align-items: center !important;
   }
 
   .desktop-sidebar-actions {

@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { Heart, MapPin, Trash2, Pause, Play, Send, LoaderCircle, Volume2, VolumeX, RotateCw } from 'lucide-react';
+import { Heart, MapPin, Trash2, Pause, Play, Send, LoaderCircle, Volume2, VolumeX, Maximize } from 'lucide-react';
 import { Moment } from '../types';
 
 const SPEED_BOOST_RATE = 2;
@@ -385,7 +385,7 @@ export const MomentCard: React.FC<MomentCardProps> = ({
     setIsVideoLoading(false);
   };
 
-  const rotateForLandscapeView = async () => {
+  const openFullscreenLandscape = async () => {
     if (!videoRef.current) return;
 
     try {
@@ -441,7 +441,7 @@ export const MomentCard: React.FC<MomentCardProps> = ({
             src={moment.url}
             data-feed-video="true"
             data-feed-index={String(feedIndex)}
-            className={`h-full w-full object-cover ${isMobileViewport && isLandscapeVideo ? 'scale-[1.08]' : ''}`}
+            className={`h-full w-full ${isMobileViewport && isLandscapeVideo ? 'object-contain' : 'object-cover'}`}
             loop
             playsInline
             muted={isScrollMuted || !isActive || !hasUserStartedPlayback || isMuted}
@@ -467,12 +467,13 @@ export const MomentCard: React.FC<MomentCardProps> = ({
                 type="button"
                 onClick={(event) => {
                   event.stopPropagation();
-                  void rotateForLandscapeView();
+                  void openFullscreenLandscape();
                 }}
-                className="absolute top-6 left-6 z-40 w-11 h-11 rounded-full bg-black/45 border border-white/30 text-white flex items-center justify-center hover:bg-black/60 transition-all"
-                title="Rotate to landscape"
+                className="absolute bottom-6 left-1/2 -translate-x-1/2 z-40 px-4 h-10 rounded-full bg-black/55 border border-white/25 text-white flex items-center justify-center gap-2 hover:bg-black/70 transition-all"
+                title="Full screen"
               >
-                <RotateCw size={18} />
+                <Maximize size={16} />
+                <span className="text-sm font-semibold">Full screen</span>
               </button>
             )}
         </motion.div>
