@@ -38,7 +38,7 @@ export default function App() {
   const [uploadedMoments, setUploadedMoments] = useState<Moment[]>([]);
   const [isUploadModalOpen, setIsUploadModalOpen] = useState(false);
   const [uploadType, setUploadType] = useState<'video' | 'image' | 'mixed'>('video');
-  const [isChatOpen, setIsChatOpen] = useState(true);
+  const [isChatOpen, setIsChatOpen] = useState(false);
   const [viewMode, setViewMode] = useState<'feed' | 'gallery'>('gallery');
   const [filterType, setFilterType] = useState<'all' | 'video' | 'image'>('all');
   const [uploadFiles, setUploadFiles] = useState<File[]>([]);
@@ -56,6 +56,7 @@ export default function App() {
   const [galleryMediaFilter, setGalleryMediaFilter] = useState<'all' | 'video' | 'image'>('all');
   const [slideDirection, setSlideDirection] = useState<1 | -1>(1);
   const [storageUsage, setStorageUsage] = useState<{ usedBytes: number; quotaBytes: number; remainingBytes: number } | null>(null);
+  const [unreadChatCount, setUnreadChatCount] = useState(0);
   const [feedStatusNotice, setFeedStatusNotice] = useState('');
   const containerRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -221,6 +222,28 @@ export default function App() {
     } catch (err) {
       console.error('Failed to refresh feed at end:', err);
       showFeedNotice('Could not refresh feed.', 1800);
+    }
+  };
+
+  const refreshUnreadChatCount = async () => {
+    if (!currentUser) return;
+
+    try {
+      const res = await fetch('/api/chat/messages', { cache: 'no-store' });
+      if (!res.ok) return;
+      const messages = (await res.json()) as Array<{ id?: string }>;
+      const seenId = localStorage.getItem(`moments_last_seen_chat_${currentUser.name.toLowerCase()}`);
+
+      if (!seenId) {
+        setUnreadChatCount(messages.length);
+        return;
+      }
+
+      const seenIndex = messages.findIndex((message) => message.id === seenId);
+      const unread = seenIndex >= 0 ? Math.max(0, messages.length - (seenIndex + 1)) : messages.length;
+      setUnreadChatCount(unread);
+    } catch {
+      // Best effort badge update.
     }
   };
 
@@ -470,6 +493,34 @@ export default function App() {
     fetchStorageUsage().catch((err) => {
       console.error('Failed to load storage usage:', err);
     });
+    void refreshUnreadChatCount();
+  }, [currentUser]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (!isChatOpen) return;
+    const timer = setTimeout(() => {
+      void refreshUnreadChatCount();
+    }, 800);
+    return () => clearTimeout(timer);
+  }, [isChatOpen]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (!currentUser) return;
+
+    const timer = setInterval(() => {
+      void refreshUnreadChatCount();
+    }, 3500);
+
+    const onLocalChatUpdate = () => {
+      void refreshUnreadChatCount();
+    };
+
+    window.addEventListener('moments-chat-message-sent', onLocalChatUpdate as EventListener);
+
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener('moments-chat-message-sent', onLocalChatUpdate as EventListener);
+    };
   }, [currentUser]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Initialize randomized feed order once when both user and moments are ready.
@@ -652,7 +703,7 @@ export default function App() {
   return (
     <div className="relative h-screen w-full bg-black overflow-hidden font-sans flex flex-col md:flex-row">
       {/* Navigation - Left Rail (Desktop) / Bottom Bar (Mobile) */}
-      <div className="desktop-sidebar order-2 md:order-1 w-full md:w-20 h-20 md:h-full border-t md:border-t-0 md:border-r border-white/10 flex flex-row md:flex-col items-center md:items-stretch justify-between md:justify-start py-0 md:py-12 gap-0 md:gap-12 z-50 bg-black">
+      <div className="desktop-sidebar order-2 md:order-1 w-full md:w-20 h-20 md:h-full border-t md:border-t-0 md:border-r border-white/10 flex flex-row md:flex-col items-center md:items-center justify-center py-0 md:py-8 z-50 bg-black">
         <button
           type="button"
           onClick={handleHomeClick}
@@ -662,7 +713,7 @@ export default function App() {
           RM
         </button>
         
-        <div className="desktop-sidebar-actions flex flex-row md:flex-col gap-4 md:gap-8 items-center md:items-center">
+        <div className="desktop-sidebar-actions w-full md:w-auto flex flex-row md:flex-col justify-center gap-4 md:gap-6 items-center">
           <button
             onClick={() => {
               if (viewMode === 'gallery') {
@@ -698,9 +749,14 @@ export default function App() {
 
           <button 
             onClick={() => setIsChatOpen(!isChatOpen)}
-            className={`w-10 h-10 md:w-12 md:h-12 rounded-full border flex items-center justify-center transition-all ${isChatOpen ? 'bg-white text-black border-white' : 'text-white border-white/20 hover:border-white'}`}
+            className={`relative w-10 h-10 md:w-12 md:h-12 rounded-full border flex items-center justify-center transition-all ${isChatOpen ? 'bg-white text-black border-white' : 'text-white border-white/20 hover:border-white'}`}
           >
             <MessageSquare size={18} />
+            {!isChatOpen && unreadChatCount > 0 && (
+              <span className="absolute -top-1 -right-1 min-w-5 h-5 px-1 rounded-full bg-red-500 text-white text-[10px] font-bold flex items-center justify-center">
+                {unreadChatCount > 9 ? '9+' : unreadChatCount}
+              </span>
+            )}
           </button>
 
           <button
