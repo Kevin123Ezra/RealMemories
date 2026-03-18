@@ -24,6 +24,10 @@ export interface ChatMessage {
   text?: string;
   type: 'text' | 'image' | 'video';
   mediaUrl?: string;
+  sharedMomentId?: string;
+  sharedMomentType?: 'video' | 'image';
+  sharedMomentDescription?: string;
+  sharedMomentLocation?: string;
   replyTo?: {
     id: string;
     userName?: string;

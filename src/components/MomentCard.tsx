@@ -1,7 +1,10 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { Heart, MapPin, Trash2, Play, Send, LoaderCircle } from 'lucide-react';
+import { Heart, MapPin, Trash2, Pause, Play, Send, LoaderCircle, Volume2, VolumeX } from 'lucide-react';
 import { Moment } from '../types';
+
+const SPEED_BOOST_RATE = 2;
+const HOLD_TO_SPEED_MS = 180;
 
 interface MomentCardProps {
   moment: Moment;
@@ -9,16 +12,11 @@ interface MomentCardProps {
   slideDirection?: 1 | -1;
   isActive: boolean;
   shouldAutoplay?: boolean;
-  feedAudioEnabled?: boolean;
-  feedMuted?: boolean;
-  onEnableFeedAudio?: () => void;
-  onActiveProgress?: (seconds: number) => void;
   isScrollMuted?: boolean;
   shouldLoadMedia?: boolean;
   shouldPreloadMedia?: boolean;
   onDelete?: (id: string) => void;
   onShareToChat?: (moment: Moment) => void;
-  onVideoError?: (momentId: string) => void;
   currentUserName?: string;
 }
 
@@ -28,16 +26,11 @@ export const MomentCard: React.FC<MomentCardProps> = ({
   slideDirection = 1,
   isActive,
   shouldAutoplay = false,
-  feedAudioEnabled = false,
-  feedMuted = false,
-  onEnableFeedAudio,
-  onActiveProgress,
   isScrollMuted = false,
   shouldLoadMedia = true,
   shouldPreloadMedia = true,
   onDelete,
   onShareToChat,
-  onVideoError,
   currentUserName,
 }) => {
   const [liked, setLiked] = useState(moment.isLiked);
@@ -50,10 +43,18 @@ export const MomentCard: React.FC<MomentCardProps> = ({
   const [isPaused, setIsPaused] = useState(false);
   const [isVideoLoading, setIsVideoLoading] = useState(moment.type === 'video');
   const [hasUserStartedPlayback, setHasUserStartedPlayback] = useState(false);
-  const [videoSrc, setVideoSrc] = useState(moment.url);
-  const [hasRetriedVideoLoad, setHasRetriedVideoLoad] = useState(false);
+  const [isMuted, setIsMuted] = useState(false);
+  const [volume, setVolume] = useState(1);
+  const [transientPlaybackIcon, setTransientPlaybackIcon] = useState<'play' | 'pause' | null>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const unfocusPauseTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const playbackIconTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const spaceHoldTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pointerHoldTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isSpaceDownRef = useRef(false);
+  const speedBoostFromSpaceRef = useRef(false);
+  const speedBoostFromPointerRef = useRef(false);
+  const suppressClickRef = useRef(false);
   const isOwner = !!currentUserName && moment.user.name.toLowerCase() === currentUserName.toLowerCase();
   const uploadedAgeInMs = moment.uploadedAt ? Date.now() - new Date(moment.uploadedAt).getTime() : 0;
   const canDelete = isOwner && (!moment.uploadedAt || uploadedAgeInMs <= 3 * 24 * 60 * 60 * 1000);
@@ -71,9 +72,52 @@ export const MomentCard: React.FC<MomentCardProps> = ({
 
   useEffect(() => {
     setIsVideoLoading(moment.type === 'video');
-    setVideoSrc(moment.url);
-    setHasRetriedVideoLoad(false);
   }, [moment.id, moment.type, moment.url]);
+
+  useEffect(() => {
+    return () => {
+      if (playbackIconTimeoutRef.current) {
+        clearTimeout(playbackIconTimeoutRef.current);
+      }
+      if (spaceHoldTimeoutRef.current) {
+        clearTimeout(spaceHoldTimeoutRef.current);
+      }
+      if (pointerHoldTimeoutRef.current) {
+        clearTimeout(pointerHoldTimeoutRef.current);
+      }
+    };
+  }, []);
+
+  const showPlaybackIcon = (icon: 'play' | 'pause') => {
+    setTransientPlaybackIcon(icon);
+    if (playbackIconTimeoutRef.current) {
+      clearTimeout(playbackIconTimeoutRef.current);
+    }
+    playbackIconTimeoutRef.current = setTimeout(() => {
+      setTransientPlaybackIcon(null);
+      playbackIconTimeoutRef.current = null;
+    }, 500);
+  };
+
+  const setPlaybackRate = (rate: number) => {
+    if (!videoRef.current) return;
+    videoRef.current.playbackRate = rate;
+  };
+
+  const enableSpeedBoost = (source: 'space' | 'pointer') => {
+    if (!videoRef.current || videoRef.current.paused) return;
+    if (source === 'space') speedBoostFromSpaceRef.current = true;
+    if (source === 'pointer') speedBoostFromPointerRef.current = true;
+    setPlaybackRate(SPEED_BOOST_RATE);
+  };
+
+  const disableSpeedBoost = (source: 'space' | 'pointer') => {
+    if (source === 'space') speedBoostFromSpaceRef.current = false;
+    if (source === 'pointer') speedBoostFromPointerRef.current = false;
+    if (!speedBoostFromSpaceRef.current && !speedBoostFromPointerRef.current) {
+      setPlaybackRate(1);
+    }
+  };
 
   useEffect(() => {
     if (!shouldAttachMedia) return;
@@ -81,16 +125,85 @@ export const MomentCard: React.FC<MomentCardProps> = ({
     if (videoRef.current) {
       if (isScrollMuted) {
         videoRef.current.pause();
+        setPlaybackRate(1);
         setIsPaused(true);
       } else if (isActive && (hasUserStartedPlayback || shouldAutoplay)) {
         videoRef.current.play().catch(() => console.log("Autoplay blocked"));
         setIsPaused(false);
       } else {
         videoRef.current.pause();
+        setPlaybackRate(1);
         setIsPaused(true);
       }
     }
   }, [hasUserStartedPlayback, isActive, isScrollMuted, shouldAttachMedia, shouldAutoplay]);
+
+  useEffect(() => {
+    if (!videoRef.current) return;
+    videoRef.current.volume = volume;
+  }, [volume]);
+
+  useEffect(() => {
+    if (!videoRef.current) return;
+    videoRef.current.muted = isScrollMuted || !isActive || !hasUserStartedPlayback || isMuted;
+  }, [hasUserStartedPlayback, isActive, isMuted, isScrollMuted]);
+
+  useEffect(() => {
+    if (moment.type !== 'video' || !isActive) return;
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      const isTyping = target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable);
+      if (isTyping) return;
+
+      if (event.code === 'Space') {
+        event.preventDefault();
+        if (isSpaceDownRef.current) return;
+        isSpaceDownRef.current = true;
+        spaceHoldTimeoutRef.current = setTimeout(() => {
+          enableSpeedBoost('space');
+          suppressClickRef.current = true;
+          spaceHoldTimeoutRef.current = null;
+        }, HOLD_TO_SPEED_MS);
+      }
+
+      if (event.key.toLowerCase() === 'm') {
+        event.preventDefault();
+        setIsMuted((prev) => !prev);
+      }
+    };
+
+    const handleKeyUp = (event: KeyboardEvent) => {
+      if (event.code !== 'Space') return;
+      event.preventDefault();
+
+      if (spaceHoldTimeoutRef.current) {
+        clearTimeout(spaceHoldTimeoutRef.current);
+        spaceHoldTimeoutRef.current = null;
+      }
+
+      if (speedBoostFromSpaceRef.current) {
+        disableSpeedBoost('space');
+      } else {
+        togglePlayPause();
+      }
+
+      isSpaceDownRef.current = false;
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('keyup', handleKeyUp);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('keyup', handleKeyUp);
+      if (spaceHoldTimeoutRef.current) {
+        clearTimeout(spaceHoldTimeoutRef.current);
+        spaceHoldTimeoutRef.current = null;
+      }
+      isSpaceDownRef.current = false;
+      disableSpeedBoost('space');
+    };
+  }, [isActive, moment.type]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (moment.type !== 'video') return;
@@ -137,20 +250,44 @@ export const MomentCard: React.FC<MomentCardProps> = ({
 
   const togglePlayPause = () => {
     if (!videoRef.current) return;
-
-    if (!feedAudioEnabled) {
-      onEnableFeedAudio?.();
+    if (!hasUserStartedPlayback) {
       setHasUserStartedPlayback(true);
-      videoRef.current.muted = feedMuted;
+      setIsMuted(false);
       if (videoRef.current.paused) {
         videoRef.current.play().catch(() => console.log('Playback blocked'));
+        showPlaybackIcon('pause');
       }
       return;
     }
     if (videoRef.current.paused) {
       videoRef.current.play().catch(() => console.log('Playback blocked'));
+      showPlaybackIcon('pause');
     } else {
       videoRef.current.pause();
+      showPlaybackIcon('play');
+    }
+  };
+
+  const handlePointerDown = () => {
+    if (moment.type !== 'video' || !isActive) return;
+    if (pointerHoldTimeoutRef.current) {
+      clearTimeout(pointerHoldTimeoutRef.current);
+    }
+    pointerHoldTimeoutRef.current = setTimeout(() => {
+      enableSpeedBoost('pointer');
+      suppressClickRef.current = true;
+      pointerHoldTimeoutRef.current = null;
+    }, HOLD_TO_SPEED_MS);
+  };
+
+  const handlePointerRelease = () => {
+    if (pointerHoldTimeoutRef.current) {
+      clearTimeout(pointerHoldTimeoutRef.current);
+      pointerHoldTimeoutRef.current = null;
+    }
+    if (speedBoostFromPointerRef.current) {
+      disableSpeedBoost('pointer');
+      suppressClickRef.current = true;
     }
   };
 
@@ -209,9 +346,6 @@ export const MomentCard: React.FC<MomentCardProps> = ({
   const handleTimeUpdate = () => {
     if (videoRef.current) {
       setCurrentTime(videoRef.current.currentTime);
-      if (isActive && onActiveProgress) {
-        onActiveProgress(videoRef.current.currentTime);
-      }
     }
   };
 
@@ -230,23 +364,20 @@ export const MomentCard: React.FC<MomentCardProps> = ({
     }
   };
 
-  const handleVideoError = () => {
-    if (!hasRetriedVideoLoad) {
-      setHasRetriedVideoLoad(true);
-      const separator = moment.url.includes('?') ? '&' : '?';
-      setVideoSrc(`${moment.url}${separator}cb=${Date.now()}`);
-      setIsVideoLoading(true);
-      return;
-    }
-
-    setIsVideoLoading(false);
-    onVideoError?.(moment.id);
-  };
-
   return (
     <div 
       className="relative h-full w-full bg-black flex items-center justify-center snap-start overflow-hidden group"
-      onClick={moment.type === 'video' ? togglePlayPause : undefined}
+      onClick={moment.type === 'video' ? () => {
+        if (suppressClickRef.current) {
+          suppressClickRef.current = false;
+          return;
+        }
+        togglePlayPause();
+      } : undefined}
+      onPointerDown={handlePointerDown}
+      onPointerUp={handlePointerRelease}
+      onPointerCancel={handlePointerRelease}
+      onPointerLeave={handlePointerRelease}
       onDoubleClick={handleLike}
     >
       {/* Media Element */}
@@ -261,13 +392,13 @@ export const MomentCard: React.FC<MomentCardProps> = ({
         >
           <video
             ref={videoRef}
-            src={videoSrc}
+            src={moment.url}
             data-feed-video="true"
             data-feed-index={String(feedIndex)}
             className="h-full w-full object-cover"
             loop
             playsInline
-            muted={isScrollMuted || !isActive || !feedAudioEnabled || feedMuted}
+            muted={isScrollMuted || !isActive || !hasUserStartedPlayback || isMuted}
             preload={shouldPreloadMedia ? 'auto' : shouldLoadMedia ? 'metadata' : 'none'}
             poster={moment.thumbnailUrl || undefined}
             onTimeUpdate={handleTimeUpdate}
@@ -275,7 +406,6 @@ export const MomentCard: React.FC<MomentCardProps> = ({
             onLoadedData={() => setIsVideoLoading(false)}
             onWaiting={() => setIsVideoLoading(true)}
             onCanPlay={() => setIsVideoLoading(false)}
-            onError={handleVideoError}
             onPlay={() => setIsPaused(false)}
             onPause={() => setIsPaused(true)}
           />
@@ -398,6 +528,41 @@ export const MomentCard: React.FC<MomentCardProps> = ({
               </span>
             </button>
 
+            {moment.type === 'video' && (
+              <>
+                <div className="h-4 w-px bg-white/10" />
+                <div className="flex items-center gap-2 text-white/50">
+                  <button
+                    type="button"
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      setIsMuted((prev) => !prev);
+                    }}
+                    className="text-white/60 hover:text-white transition-colors"
+                    title={isMuted ? 'Unmute (M)' : 'Mute (M)'}
+                  >
+                    {isMuted || volume === 0 ? <VolumeX size={18} /> : <Volume2 size={18} />}
+                  </button>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.01}
+                    value={volume}
+                    onChange={(event) => {
+                      const nextVolume = Number(event.target.value);
+                      setVolume(nextVolume);
+                      if (nextVolume > 0 && isMuted) {
+                        setIsMuted(false);
+                      }
+                    }}
+                    className="w-20 accent-white"
+                    title="Volume"
+                  />
+                </div>
+              </>
+            )}
+
             {moment.type === 'video' && onShareToChat && (
               <>
                 <div className="h-4 w-px bg-white/10" />
@@ -444,17 +609,30 @@ export const MomentCard: React.FC<MomentCardProps> = ({
         )}
       </AnimatePresence>
 
-      {moment.type === 'video' && isPaused && (
+      <AnimatePresence>
+        {moment.type === 'video' && transientPlaybackIcon && (
+          <motion.div
+            initial={{ opacity: 0, scale: 0.9 }}
+            animate={{ opacity: 1, scale: 1 }}
+            exit={{ opacity: 0, scale: 1.08 }}
+            className="absolute z-40 w-16 h-16 md:w-20 md:h-20 rounded-full bg-black/45 border border-white/30 text-white flex items-center justify-center pointer-events-none"
+          >
+            {transientPlaybackIcon === 'play' ? <Play size={30} /> : <Pause size={30} />}
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {moment.type === 'video' && isPaused && isActive && (
         <button
           type="button"
           onClick={(e) => {
             e.stopPropagation();
-            togglePlayPause();
+            setIsMuted((prev) => !prev);
           }}
-          className="absolute z-40 w-16 h-16 md:w-20 md:h-20 rounded-full bg-black/45 border border-white/30 text-white flex items-center justify-center hover:bg-black/60 transition-all"
-          title="Play"
+          className="absolute z-40 top-6 right-6 w-12 h-12 rounded-full bg-black/45 border border-white/30 text-white flex items-center justify-center hover:bg-black/60 transition-all"
+          title={isMuted ? 'Unmute (M)' : 'Mute (M)'}
         >
-          <Play size={30} />
+          {isMuted || volume === 0 ? <VolumeX size={20} /> : <Volume2 size={20} />}
         </button>
       )}
     </div>
