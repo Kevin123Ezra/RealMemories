@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { MomentCard } from './components/MomentCard';
 import { Chat } from './components/Chat';
 import { LoginPage } from './components/LoginPage';
@@ -56,10 +56,6 @@ export default function App() {
   const [galleryMediaFilter, setGalleryMediaFilter] = useState<'all' | 'video' | 'image'>('all');
   const [slideDirection, setSlideDirection] = useState<1 | -1>(1);
   const [storageUsage, setStorageUsage] = useState<{ usedBytes: number; quotaBytes: number; remainingBytes: number } | null>(null);
-  const [activeVideoProgressSeconds, setActiveVideoProgressSeconds] = useState(0);
-  const [hasEnabledFeedAudio, setHasEnabledFeedAudio] = useState(true);
-  const [isFeedMuted, setIsFeedMuted] = useState(false);
-  const [brokenVideoIds, setBrokenVideoIds] = useState<Set<string>>(new Set());
   const [feedStatusNotice, setFeedStatusNotice] = useState('');
   const containerRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -117,21 +113,43 @@ export default function App() {
   };
 
   const handleStorageClick = async () => {
+    setIsStorageModalOpen(true);
     try {
       await fetchStorageUsage();
-      setIsStorageModalOpen(true);
     } catch (err) {
       console.error('Failed to load storage usage:', err);
-      alert('Unable to load storage usage right now.');
     }
   };
 
-  const handleShareVideoToChat = (moment: Moment) => {
-    if (!currentUser) return;
+  const handleShareVideoToChat = async (moment: Moment) => {
+    if (moment.type !== 'video' || !currentUser) return;
 
-    const videoIndex = feedMoments.findIndex(m => m.id === moment.id);
-    if (videoIndex >= 0) {
-      scrollToFeedIndex(videoIndex);
+    const sharedMessage = {
+      id: `${Date.now()}-share`,
+      type: 'text',
+      text: 'Shared a video shortcut from gallery',
+      sharedMomentId: moment.id,
+      sharedMomentType: moment.type,
+      sharedMomentDescription: moment.description,
+      sharedMomentLocation: moment.location,
+      sender: 'user',
+      userName: currentUser.name,
+      userAvatar: currentUser.avatar,
+      timestamp: new Date().toISOString(),
+      seenBy: [currentUser.name],
+    };
+
+    try {
+      setIsChatOpen(true);
+      await fetch('/api/chat/messages', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(sharedMessage),
+      });
+      window.dispatchEvent(new CustomEvent('moments-chat-message-sent', { detail: sharedMessage }));
+    } catch (err) {
+      console.error('Failed to share video to chat:', err);
+      alert('Failed to share this video to chat.');
     }
   };
 
@@ -141,6 +159,7 @@ export default function App() {
     setSearchQuery('');
     setIsSearchOpen(false);
     setIsProfileModalOpen(false);
+    setIsStorageModalOpen(false);
     setIsUploadModalOpen(false);
     setActiveVideoIndex(0);
 
@@ -169,7 +188,6 @@ export default function App() {
     setSeenIds(nextSeenSet);
     setFeedOrder(rebuildFeedOrder(latest, nextSeenSet));
     setFeedOrderInitialized(true);
-    setBrokenVideoIds(new Set());
     setActiveVideoIndex(0);
     setFeedRenderEpoch((prev) => prev + 1);
   };
@@ -260,7 +278,27 @@ export default function App() {
     return acc;
   }, {} as Record<string, Moment[]>);
 
-  const handleScroll = useCallback(() => {
+  const openMomentInMainPanel = (momentId: string) => {
+    const baseFeed = feedOrderInitialized ? feedOrder : uploadedMoments;
+    const targetIndex = baseFeed.findIndex((moment) => moment.id === momentId);
+    if (targetIndex < 0) return;
+
+    setViewMode('feed');
+    setFilterType('all');
+    setSearchQuery('');
+    setIsSearchOpen(false);
+    setActiveVideoIndex(targetIndex);
+
+    requestAnimationFrame(() => {
+      if (!containerRef.current) return;
+      containerRef.current.scrollTo({
+        top: targetIndex * containerRef.current.clientHeight,
+        behavior: 'smooth',
+      });
+    });
+  };
+
+  const handleScroll = () => {
     setIsFeedScrolling(true);
     if (scrollIdleTimeoutRef.current) {
       clearTimeout(scrollIdleTimeoutRef.current);
@@ -284,7 +322,7 @@ export default function App() {
         return prev === bounded ? prev : bounded;
       });
     }
-  }, [feedMoments.length]);
+  };
 
   const scrollToFeedIndex = (index: number) => {
     if (!containerRef.current) return;
@@ -307,7 +345,6 @@ export default function App() {
 
   const stepFeedBy = (delta: number) => {
     const currentIndex = getCurrentFeedIndexFromScroll();
-
     if (delta > 0 && currentIndex >= Math.max(0, feedMoments.length - 1)) {
       void refreshFeedAtEnd();
       return;
@@ -315,100 +352,39 @@ export default function App() {
     scrollToFeedIndex(currentIndex + delta);
   };
 
-  const toggleFeedMute = () => {
-    setHasEnabledFeedAudio(true);
-    setIsFeedMuted((prev) => !prev);
-  };
+  useEffect(() => {
+    const handleOpenSharedMoment = (event: Event) => {
+      const detail = (event as CustomEvent<{ momentId?: string }>).detail;
+      const momentId = String(detail?.momentId || '').trim();
+      if (!momentId) return;
+      openMomentInMainPanel(momentId);
+    };
 
-  const toggleActiveFeedVideo = () => {
-    if (viewMode !== 'feed' || !containerRef.current) return;
-    const activeVideo = containerRef.current.querySelector(
-      `video[data-feed-index="${activeVideoIndex}"]`,
-    ) as HTMLVideoElement | null;
-
-    if (!activeVideo) return;
-
-    if (activeVideo.paused) {
-      setHasEnabledFeedAudio(true);
-      activeVideo.muted = isFeedMuted;
-      activeVideo.play().catch(() => {
-        // Best effort for keyboard shortcut.
-      });
-      return;
-    }
-
-    activeVideo.pause();
-  };
+    window.addEventListener('moments-open-shared-moment', handleOpenSharedMoment as EventListener);
+    return () => window.removeEventListener('moments-open-shared-moment', handleOpenSharedMoment as EventListener);
+  }, [feedOrderInitialized, feedOrder, uploadedMoments]);
 
   useEffect(() => {
     const container = containerRef.current;
-    if (!container) return;
-
-    container.addEventListener('scroll', handleScroll);
-    // Sync active index immediately in case browser restored scroll position.
-    handleScroll();
-
-    return () => {
-      container.removeEventListener('scroll', handleScroll);
-      if (scrollIdleTimeoutRef.current) {
-        clearTimeout(scrollIdleTimeoutRef.current);
-        scrollIdleTimeoutRef.current = null;
-      }
-      if (navigationLockRef.current) {
-        clearTimeout(navigationLockRef.current);
-        navigationLockRef.current = null;
-      }
-      if (feedNoticeTimeoutRef.current) {
-        clearTimeout(feedNoticeTimeoutRef.current);
-        feedNoticeTimeoutRef.current = null;
-      }
-    };
-  }, [handleScroll]);
-
-  useEffect(() => {
-    if (viewMode !== 'feed' || activeVideoIndex !== 0 || !containerRef.current) return;
-    containerRef.current.scrollTo({ top: 0, behavior: 'auto' });
-  }, [viewMode, activeVideoIndex, feedMoments.length]);
-
-  useEffect(() => {
-    const handleKeyDown = (event: KeyboardEvent) => {
-      const target = event.target as HTMLElement | null;
-      const isTypingTarget = !!target && (
-        target.tagName === 'INPUT'
-        || target.tagName === 'TEXTAREA'
-        || target.tagName === 'SELECT'
-        || target.isContentEditable
-      );
-
-      if (isTypingTarget || viewMode !== 'feed') return;
-
-      if (event.code === 'Space') {
-        event.preventDefault();
-        toggleActiveFeedVideo();
-        return;
-      }
-
-      if (event.key.toLowerCase() === 'm') {
-        event.preventDefault();
-        toggleFeedMute();
-        return;
-      }
-
-      if (event.key === 'ArrowDown') {
-        event.preventDefault();
-        stepFeedBy(1);
-        return;
-      }
-
-      if (event.key === 'ArrowUp') {
-        event.preventDefault();
-        stepFeedBy(-1);
-      }
-    };
-
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [viewMode, activeVideoIndex, feedMoments.length, isFeedMuted]);
+    if (container) {
+      container.addEventListener('scroll', handleScroll);
+      return () => {
+        container.removeEventListener('scroll', handleScroll);
+        if (scrollIdleTimeoutRef.current) {
+          clearTimeout(scrollIdleTimeoutRef.current);
+          scrollIdleTimeoutRef.current = null;
+        }
+        if (navigationLockRef.current) {
+          clearTimeout(navigationLockRef.current);
+          navigationLockRef.current = null;
+        }
+        if (feedNoticeTimeoutRef.current) {
+          clearTimeout(feedNoticeTimeoutRef.current);
+          feedNoticeTimeoutRef.current = null;
+        }
+      };
+    }
+  }, []);
 
   useEffect(() => {
     if (feedMoments.length === 0) {
@@ -425,18 +401,16 @@ export default function App() {
   }, [activeVideoIndex, feedMoments.length]);
 
   useEffect(() => {
-    setActiveVideoProgressSeconds(0);
-  }, [activeVideoIndex]);
+    if (isFeedScrolling || feedMoments.length === 0) return;
+    const isAtEnd = activeVideoIndex >= feedMoments.length - 1;
+    if (!isAtEnd) return;
 
-  const handleActiveVideoError = (momentId: string) => {
-    setBrokenVideoIds((prev) => {
-      const next = new Set(prev);
-      next.add(momentId);
-      return next;
-    });
-    setActiveVideoProgressSeconds(0.5);
-    showFeedNotice('Video failed to load. You can skip to next.', 1600);
-  };
+    const timer = setTimeout(() => {
+      void refreshFeedAtEnd();
+    }, 900);
+
+    return () => clearTimeout(timer);
+  }, [activeVideoIndex, feedMoments.length, isFeedScrolling]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const selectedFiles = Array.from(e.target.files || []) as File[];
@@ -833,27 +807,24 @@ export default function App() {
         )}
       </AnimatePresence>
 
-      {/* Storage Modal */}
       <AnimatePresence>
-        {isStorageModalOpen && storageUsage && (
+        {isStorageModalOpen && (
           <motion.div
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            className="fixed inset-0 z-[105] bg-black/90 backdrop-blur-xl flex items-center justify-center p-4"
-            onClick={() => setIsStorageModalOpen(false)}
+            className="fixed inset-0 z-[106] bg-black/90 backdrop-blur-xl flex items-center justify-center p-4"
           >
             <motion.div
               initial={{ scale: 0.95, opacity: 0 }}
               animate={{ scale: 1, opacity: 1 }}
               exit={{ scale: 0.95, opacity: 0 }}
               className="bg-black w-full max-w-xl border border-white/10 rounded-[28px] shadow-2xl overflow-hidden"
-              onClick={(e) => e.stopPropagation()}
             >
               <div className="flex items-center justify-between p-6 border-b border-white/10">
                 <div>
                   <h2 className="text-white text-2xl md:text-3xl font-light tracking-tighter italic serif">Storage</h2>
-                  <p className="text-white/40 text-[10px] uppercase tracking-[0.2em] font-bold mt-1">Cloud storage usage</p>
+                  <p className="text-white/40 text-[10px] uppercase tracking-[0.2em] font-bold mt-1">Supabase media usage</p>
                 </div>
                 <button
                   onClick={() => setIsStorageModalOpen(false)}
@@ -864,36 +835,34 @@ export default function App() {
               </div>
 
               <div className="p-6 md:p-8 space-y-6">
-                {/* Storage Progress Bar */}
-                <div>
-                  <div className="flex items-baseline justify-between mb-3">
-                    <p className="text-white/40 text-[10px] uppercase tracking-[0.2em] font-bold">Used</p>
-                    <p className="text-white text-lg font-light">{formatBytes(storageUsage.usedBytes)}</p>
-                  </div>
-                  <div className="w-full h-2 rounded-full bg-white/10 overflow-hidden border border-white/5">
-                    <div 
-                      className="h-full bg-gradient-to-r from-emerald-500 to-emerald-400 transition-all duration-300"
-                      style={{ width: `${(storageUsage.usedBytes / storageUsage.quotaBytes) * 100}%` }}
+                <div className="rounded-2xl border border-white/10 bg-white/5 p-4">
+                  <p className="text-white/40 text-[10px] uppercase tracking-[0.2em] font-bold">Usage</p>
+                  <p className="text-white text-xl font-medium mt-2">
+                    {storageUsage
+                      ? `${formatBytes(storageUsage.usedBytes)} / ${formatBytes(storageUsage.quotaBytes)}`
+                      : 'Loading...'}
+                  </p>
+                  <div className="mt-4 h-2 rounded-full bg-white/10 overflow-hidden">
+                    <div
+                      className="h-full bg-emerald-400 transition-all"
+                      style={{
+                        width: storageUsage
+                          ? `${Math.min(100, Math.round((storageUsage.usedBytes / Math.max(1, storageUsage.quotaBytes)) * 100))}%`
+                          : '0%',
+                      }}
                     />
                   </div>
                 </div>
 
-                {/* Storage Stats Grid */}
                 <div className="grid grid-cols-2 gap-3 md:gap-4">
                   <div className="rounded-2xl border border-white/10 bg-white/5 p-4">
-                    <p className="text-white/40 text-[10px] uppercase tracking-[0.2em] font-bold">Total Quota</p>
-                    <p className="text-white text-3xl font-light mt-2">{formatBytes(storageUsage.quotaBytes)}</p>
+                    <p className="text-white/40 text-[10px] uppercase tracking-[0.2em] font-bold">Used</p>
+                    <p className="text-white text-2xl font-light mt-2">{formatBytes(storageUsage?.usedBytes || 0)}</p>
                   </div>
                   <div className="rounded-2xl border border-white/10 bg-white/5 p-4">
                     <p className="text-white/40 text-[10px] uppercase tracking-[0.2em] font-bold">Remaining</p>
-                    <p className="text-emerald-400 text-3xl font-light mt-2">{formatBytes(storageUsage.remainingBytes)}</p>
+                    <p className="text-white text-2xl font-light mt-2">{formatBytes(storageUsage?.remainingBytes || 0)}</p>
                   </div>
-                </div>
-
-                {/* Percentage Info */}
-                <div className="rounded-2xl border border-white/10 bg-white/5 p-4">
-                  <p className="text-white/40 text-[10px] uppercase tracking-[0.2em] font-bold mb-2">Usage</p>
-                  <p className="text-white text-2xl font-light">{((storageUsage.usedBytes / storageUsage.quotaBytes) * 100).toFixed(1)}%</p>
                 </div>
               </div>
             </motion.div>
@@ -970,11 +939,6 @@ export default function App() {
                       slideDirection={slideDirection}
                       isActive={index === activeVideoIndex} 
                       shouldAutoplay
-                      feedAudioEnabled={hasEnabledFeedAudio}
-                      feedMuted={isFeedMuted}
-                      onEnableFeedAudio={() => setHasEnabledFeedAudio(true)}
-                      onActiveProgress={index === activeVideoIndex ? setActiveVideoProgressSeconds : undefined}
-                      onVideoError={index === activeVideoIndex ? handleActiveVideoError : undefined}
                       isScrollMuted={isFeedScrolling}
                       shouldLoadMedia={index >= activeVideoIndex - FEED_MEDIA_LOOKBEHIND && index <= activeVideoIndex + FEED_MEDIA_PRELOAD_DISTANCE}
                       shouldPreloadMedia={index >= activeVideoIndex && index <= activeVideoIndex + FEED_MEDIA_PRELOAD_DISTANCE}

@@ -455,6 +455,23 @@ export const Chat: React.FC<ChatProps> = ({ currentUser }) => {
                     {msg.type === 'video' && msg.mediaUrl && (
                       <video src={msg.mediaUrl} controls className="w-full max-w-[220px] rounded-xl mb-2" />
                     )}
+                    {msg.sharedMomentId && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          window.dispatchEvent(new CustomEvent('moments-open-shared-moment', {
+                            detail: { momentId: msg.sharedMomentId },
+                          }));
+                        }}
+                        className={`mb-2 w-full rounded-xl border px-3 py-2 text-left ${msg.sender === 'user' ? 'border-black/20 bg-black/10 text-black hover:bg-black/15' : 'border-white/15 bg-white/5 text-white hover:bg-white/10'}`}
+                      >
+                        <p className="text-[9px] uppercase tracking-[0.2em] opacity-70 font-bold">Gallery Shortcut</p>
+                        <p className="text-xs font-medium mt-1 truncate">{msg.sharedMomentDescription || 'Open shared moment in main panel'}</p>
+                        {msg.sharedMomentLocation && (
+                          <p className="text-[10px] mt-1 opacity-70 truncate">{msg.sharedMomentLocation}</p>
+                        )}
+                      </button>
+                    )}
                     {editingMessageId === msg.id ? (
                       <div className="space-y-2">
                         <input
