@@ -10,6 +10,7 @@ interface MomentCardProps {
   isActive: boolean;
   shouldAutoplay?: boolean;
   feedAudioEnabled?: boolean;
+  feedMuted?: boolean;
   onEnableFeedAudio?: () => void;
   onActiveProgress?: (seconds: number) => void;
   isScrollMuted?: boolean;
@@ -28,6 +29,7 @@ export const MomentCard: React.FC<MomentCardProps> = ({
   isActive,
   shouldAutoplay = false,
   feedAudioEnabled = false,
+  feedMuted = false,
   onEnableFeedAudio,
   onActiveProgress,
   isScrollMuted = false,
@@ -139,7 +141,7 @@ export const MomentCard: React.FC<MomentCardProps> = ({
     if (!feedAudioEnabled) {
       onEnableFeedAudio?.();
       setHasUserStartedPlayback(true);
-      videoRef.current.muted = false;
+      videoRef.current.muted = feedMuted;
       if (videoRef.current.paused) {
         videoRef.current.play().catch(() => console.log('Playback blocked'));
       }
@@ -265,7 +267,7 @@ export const MomentCard: React.FC<MomentCardProps> = ({
             className="h-full w-full object-cover"
             loop
             playsInline
-            muted={isScrollMuted || !isActive || !feedAudioEnabled}
+            muted={isScrollMuted || !isActive || !feedAudioEnabled || feedMuted}
             preload={shouldPreloadMedia ? 'auto' : shouldLoadMedia ? 'metadata' : 'none'}
             poster={moment.thumbnailUrl || undefined}
             onTimeUpdate={handleTimeUpdate}
