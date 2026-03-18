@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { Heart, MapPin, Trash2, Pause, Play, Send, LoaderCircle, Volume2, VolumeX } from 'lucide-react';
+import { Heart, MapPin, Trash2, Pause, Play, Send, LoaderCircle, Volume2, VolumeX, RotateCw } from 'lucide-react';
 import { Moment } from '../types';
 
 const SPEED_BOOST_RATE = 2;
@@ -45,6 +45,8 @@ export const MomentCard: React.FC<MomentCardProps> = ({
   const [hasUserStartedPlayback, setHasUserStartedPlayback] = useState(false);
   const [isMuted, setIsMuted] = useState(false);
   const [volume, setVolume] = useState(1);
+  const [isLandscapeVideo, setIsLandscapeVideo] = useState(false);
+  const [isMobileViewport, setIsMobileViewport] = useState<boolean>(() => window.innerWidth < 768);
   const [transientPlaybackIcon, setTransientPlaybackIcon] = useState<'play' | 'pause' | null>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const unfocusPauseTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -73,7 +75,16 @@ export const MomentCard: React.FC<MomentCardProps> = ({
 
   useEffect(() => {
     setIsVideoLoading(moment.type === 'video');
+    setIsLandscapeVideo(false);
   }, [moment.id, moment.type, moment.url]);
+
+  useEffect(() => {
+    const handleResize = () => {
+      setIsMobileViewport(window.innerWidth < 768);
+    };
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -369,8 +380,26 @@ export const MomentCard: React.FC<MomentCardProps> = ({
   const handleLoadedMetadata = () => {
     if (videoRef.current) {
       setDuration(videoRef.current.duration);
+      setIsLandscapeVideo(videoRef.current.videoWidth > videoRef.current.videoHeight);
     }
     setIsVideoLoading(false);
+  };
+
+  const rotateForLandscapeView = async () => {
+    if (!videoRef.current) return;
+
+    try {
+      if (!document.fullscreenElement) {
+        await videoRef.current.requestFullscreen();
+      }
+
+      const orientationApi = (screen.orientation as any);
+      if (orientationApi && typeof orientationApi.lock === 'function') {
+        await orientationApi.lock('landscape');
+      }
+    } catch (err) {
+      console.error('Failed to rotate video:', err);
+    }
   };
 
   const handleSeek = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -412,7 +441,7 @@ export const MomentCard: React.FC<MomentCardProps> = ({
             src={moment.url}
             data-feed-video="true"
             data-feed-index={String(feedIndex)}
-            className="h-full w-full object-cover"
+            className={`h-full w-full object-cover ${isMobileViewport && isLandscapeVideo ? 'scale-[1.08]' : ''}`}
             loop
             playsInline
             muted={isScrollMuted || !isActive || !hasUserStartedPlayback || isMuted}
@@ -433,6 +462,19 @@ export const MomentCard: React.FC<MomentCardProps> = ({
               </div>
             </div>
           )}
+            {moment.type === 'video' && isActive && isMobileViewport && isLandscapeVideo && (
+              <button
+                type="button"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  void rotateForLandscapeView();
+                }}
+                className="absolute top-6 left-6 z-40 w-11 h-11 rounded-full bg-black/45 border border-white/30 text-white flex items-center justify-center hover:bg-black/60 transition-all"
+                title="Rotate to landscape"
+              >
+                <RotateCw size={18} />
+              </button>
+            )}
         </motion.div>
         ) : (
           <div className="h-full w-full bg-zinc-950 flex items-center justify-center">
