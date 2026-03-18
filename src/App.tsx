@@ -39,7 +39,7 @@ export default function App() {
   const [isUploadModalOpen, setIsUploadModalOpen] = useState(false);
   const [uploadType, setUploadType] = useState<'video' | 'image' | 'mixed'>('video');
   const [isChatOpen, setIsChatOpen] = useState(false);
-  const [viewMode, setViewMode] = useState<'feed' | 'gallery'>('gallery');
+  const [viewMode, setViewMode] = useState<'feed' | 'gallery'>('feed');
   const [filterType, setFilterType] = useState<'all' | 'video' | 'image'>('all');
   const [uploadFiles, setUploadFiles] = useState<File[]>([]);
   const [uploadDescription, setUploadDescription] = useState('');
@@ -703,7 +703,7 @@ export default function App() {
   return (
     <div className="relative h-screen w-full bg-black overflow-hidden font-sans flex flex-col md:flex-row">
       {/* Navigation - Left Rail (Desktop) / Bottom Bar (Mobile) */}
-      <div className="desktop-sidebar order-2 md:order-1 w-full md:w-20 h-20 md:h-full border-t md:border-t-0 md:border-r border-white/10 flex flex-row md:flex-col items-center md:items-center justify-center py-0 md:py-8 z-50 bg-black">
+      <div className="desktop-sidebar order-2 md:order-1 w-full md:w-20 h-16 md:h-full border-t md:border-t-0 md:border-r border-white/10 flex flex-row md:flex-col items-center md:items-center justify-center py-0 md:py-8 z-50 bg-black">
         <button
           type="button"
           onClick={handleHomeClick}
@@ -713,7 +713,7 @@ export default function App() {
           RM
         </button>
         
-        <div className="desktop-sidebar-actions w-full md:w-auto flex flex-row md:flex-col justify-center gap-4 md:gap-6 items-center">
+        <div className="desktop-sidebar-actions w-full md:w-auto flex flex-row md:flex-col justify-evenly md:justify-start gap-0 md:gap-6 items-center md:mt-8">
           <button
             onClick={() => {
               if (viewMode === 'gallery') {
@@ -723,17 +723,17 @@ export default function App() {
                 setViewMode('gallery');
               }
             }}
-            className={`w-10 h-10 md:w-12 md:h-12 rounded-full border flex items-center justify-center transition-all ${viewMode === 'gallery' ? 'bg-white text-black border-white' : 'text-white border-white/20 hover:border-white'}`}
+            className={`w-14 h-14 md:w-12 md:h-12 rounded-none md:rounded-full border-0 md:border flex items-center justify-center transition-all ${viewMode === 'gallery' ? 'text-white md:bg-white md:text-black md:border-white' : 'text-white md:border-white/20 md:hover:border-white'}`}
             title={viewMode === 'gallery' ? 'Switch to Feed' : 'Switch to Gallery'}
           >
-            <ImageIcon size={18} />
+            <ImageIcon size={22} className="md:w-[18px] md:h-[18px]" />
           </button>
 
           <button 
             onClick={() => setIsSearchOpen(!isSearchOpen)}
-            className={`w-10 h-10 md:w-12 md:h-12 rounded-full border flex items-center justify-center transition-all ${isSearchOpen ? 'bg-white text-black border-white' : 'text-white border-white/20 hover:border-white'}`}
+            className={`w-14 h-14 md:w-12 md:h-12 rounded-none md:rounded-full border-0 md:border flex items-center justify-center transition-all ${isSearchOpen ? 'text-white md:bg-white md:text-black md:border-white' : 'text-white md:border-white/20 md:hover:border-white'}`}
           >
-            <Search size={18} />
+            <Search size={22} className="md:w-[18px] md:h-[18px]" />
           </button>
 
           <button 
@@ -742,18 +742,18 @@ export default function App() {
               setUploadDate(todayString());
               setIsUploadModalOpen(true);
             }}
-            className="w-10 h-10 md:w-12 md:h-12 rounded-full border border-white/20 flex items-center justify-center text-white hover:bg-white hover:text-black transition-all"
+            className="w-14 h-14 md:w-12 md:h-12 rounded-none md:rounded-full border-0 md:border md:border-white/20 flex items-center justify-center text-white md:hover:bg-white md:hover:text-black transition-all"
           >
-            <PlusSquare size={18} />
+            <PlusSquare size={22} className="md:w-[18px] md:h-[18px]" />
           </button>
 
           <button 
             onClick={() => setIsChatOpen(!isChatOpen)}
-            className={`relative w-10 h-10 md:w-12 md:h-12 rounded-full border flex items-center justify-center transition-all ${isChatOpen ? 'bg-white text-black border-white' : 'text-white border-white/20 hover:border-white'}`}
+            className={`relative w-14 h-14 md:w-12 md:h-12 rounded-none md:rounded-full border-0 md:border flex items-center justify-center transition-all ${isChatOpen ? 'text-white md:bg-white md:text-black md:border-white' : 'text-white md:border-white/20 md:hover:border-white'}`}
           >
-            <MessageSquare size={18} />
+            <MessageSquare size={22} className="md:w-[18px] md:h-[18px]" />
             {!isChatOpen && unreadChatCount > 0 && (
-              <span className="absolute -top-1 -right-1 min-w-5 h-5 px-1 rounded-full bg-red-500 text-white text-[10px] font-bold flex items-center justify-center">
+              <span className="absolute top-2 right-2 md:-top-1 md:-right-1 min-w-5 h-5 px-1 rounded-full bg-red-500 text-white text-[10px] font-bold flex items-center justify-center">
                 {unreadChatCount > 9 ? '9+' : unreadChatCount}
               </span>
             )}
@@ -761,7 +761,7 @@ export default function App() {
 
           <button
             onClick={handleStorageClick}
-            className="hidden md:flex w-10 h-10 md:w-12 md:h-12 rounded-full border border-white/20 items-center justify-center text-white hover:border-emerald-300 hover:text-emerald-300 transition-all"
+            className="hidden md:flex w-12 h-12 rounded-full border border-white/20 items-center justify-center text-white hover:border-emerald-300 hover:text-emerald-300 transition-all"
             title={storageUsage
               ? `Remaining: ${formatBytes(storageUsage.remainingBytes)}`
               : 'Check storage usage'}
@@ -771,7 +771,7 @@ export default function App() {
 
           <button
             onClick={() => setIsProfileModalOpen(true)}
-            className="w-10 h-10 md:w-12 md:h-12 rounded-full border border-white/20 flex items-center justify-center overflow-hidden hover:border-white transition-all"
+            className="w-14 h-14 md:w-12 md:h-12 rounded-lg md:rounded-full border-0 md:border md:border-white/20 flex items-center justify-center overflow-hidden md:hover:border-white transition-all"
             title="Profile"
           >
             <img src={currentUser.avatar} alt={currentUser.name} className="w-full h-full object-cover" />
