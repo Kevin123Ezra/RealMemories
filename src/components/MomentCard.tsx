@@ -51,6 +51,7 @@ export const MomentCard: React.FC<MomentCardProps> = ({
   const playbackIconTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const spaceHoldTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pointerHoldTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const previousVolumeRef = useRef(1);
   const isSpaceDownRef = useRef(false);
   const speedBoostFromSpaceRef = useRef(false);
   const speedBoostFromPointerRef = useRef(false);
@@ -119,6 +120,22 @@ export const MomentCard: React.FC<MomentCardProps> = ({
     }
   };
 
+  const toggleMuteState = () => {
+    setIsMuted((prev) => {
+      const nextMuted = !prev;
+      if (nextMuted) {
+        if (volume > 0) {
+          previousVolumeRef.current = volume;
+        }
+        setVolume(0);
+      } else {
+        const restoreVolume = Math.max(0.05, previousVolumeRef.current || 1);
+        setVolume(restoreVolume);
+      }
+      return nextMuted;
+    });
+  };
+
   useEffect(() => {
     if (!shouldAttachMedia) return;
 
@@ -169,7 +186,7 @@ export const MomentCard: React.FC<MomentCardProps> = ({
 
       if (event.key.toLowerCase() === 'm') {
         event.preventDefault();
-        setIsMuted((prev) => !prev);
+        toggleMuteState();
       }
     };
 
@@ -536,7 +553,7 @@ export const MomentCard: React.FC<MomentCardProps> = ({
                     type="button"
                     onClick={(event) => {
                       event.stopPropagation();
-                      setIsMuted((prev) => !prev);
+                      toggleMuteState();
                     }}
                     className="text-white/60 hover:text-white transition-colors"
                     title={isMuted ? 'Unmute (M)' : 'Mute (M)'}
@@ -552,8 +569,11 @@ export const MomentCard: React.FC<MomentCardProps> = ({
                     onChange={(event) => {
                       const nextVolume = Number(event.target.value);
                       setVolume(nextVolume);
-                      if (nextVolume > 0 && isMuted) {
-                        setIsMuted(false);
+                      if (nextVolume > 0) {
+                        previousVolumeRef.current = nextVolume;
+                        if (isMuted) setIsMuted(false);
+                      } else {
+                        setIsMuted(true);
                       }
                     }}
                     className="w-20 accent-white"
@@ -627,7 +647,7 @@ export const MomentCard: React.FC<MomentCardProps> = ({
           type="button"
           onClick={(e) => {
             e.stopPropagation();
-            setIsMuted((prev) => !prev);
+            toggleMuteState();
           }}
           className="absolute z-40 top-6 right-6 w-12 h-12 rounded-full bg-black/45 border border-white/30 text-white flex items-center justify-center hover:bg-black/60 transition-all"
           title={isMuted ? 'Unmute (M)' : 'Mute (M)'}
