@@ -58,6 +58,7 @@ export default function App() {
   const [storageUsage, setStorageUsage] = useState<{ usedBytes: number; quotaBytes: number; remainingBytes: number } | null>(null);
   const [activeVideoProgressSeconds, setActiveVideoProgressSeconds] = useState(0);
   const [hasEnabledFeedAudio, setHasEnabledFeedAudio] = useState(false);
+  const [brokenVideoIds, setBrokenVideoIds] = useState<Set<string>>(new Set());
   const [feedStatusNotice, setFeedStatusNotice] = useState('');
   const containerRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -167,6 +168,7 @@ export default function App() {
     setSeenIds(nextSeenSet);
     setFeedOrder(rebuildFeedOrder(latest, nextSeenSet));
     setFeedOrderInitialized(true);
+    setBrokenVideoIds(new Set());
     setActiveVideoIndex(0);
     setFeedRenderEpoch((prev) => prev + 1);
   };
@@ -306,7 +308,13 @@ export default function App() {
     const currentIndex = getCurrentFeedIndexFromScroll();
     const currentMoment = feedMoments[currentIndex];
 
-    if (delta > 0 && currentMoment?.type === 'video' && activeVideoProgressSeconds < 0.5) {
+    if (
+      delta > 0
+      && currentMoment?.type === 'video'
+      && currentMoment?.id
+      && !brokenVideoIds.has(currentMoment.id)
+      && activeVideoProgressSeconds < 0.5
+    ) {
       showFeedNotice('Watch 0.5s before moving next.', 1200);
       return;
     }
@@ -357,6 +365,16 @@ export default function App() {
   useEffect(() => {
     setActiveVideoProgressSeconds(0);
   }, [activeVideoIndex]);
+
+  const handleActiveVideoError = (momentId: string) => {
+    setBrokenVideoIds((prev) => {
+      const next = new Set(prev);
+      next.add(momentId);
+      return next;
+    });
+    setActiveVideoProgressSeconds(0.5);
+    showFeedNotice('Video failed to load. You can skip to next.', 1600);
+  };
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const selectedFiles = Array.from(e.target.files || []) as File[];
@@ -893,6 +911,7 @@ export default function App() {
                       feedAudioEnabled={hasEnabledFeedAudio}
                       onEnableFeedAudio={() => setHasEnabledFeedAudio(true)}
                       onActiveProgress={index === activeVideoIndex ? setActiveVideoProgressSeconds : undefined}
+                      onVideoError={index === activeVideoIndex ? handleActiveVideoError : undefined}
                       isScrollMuted={isFeedScrolling}
                       shouldLoadMedia={index >= activeVideoIndex - FEED_MEDIA_LOOKBEHIND && index <= activeVideoIndex + FEED_MEDIA_PRELOAD_DISTANCE}
                       shouldPreloadMedia={index >= activeVideoIndex && index <= activeVideoIndex + FEED_MEDIA_PRELOAD_DISTANCE}
