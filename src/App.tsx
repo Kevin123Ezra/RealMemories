@@ -57,7 +57,8 @@ export default function App() {
   const [slideDirection, setSlideDirection] = useState<1 | -1>(1);
   const [storageUsage, setStorageUsage] = useState<{ usedBytes: number; quotaBytes: number; remainingBytes: number } | null>(null);
   const [activeVideoProgressSeconds, setActiveVideoProgressSeconds] = useState(0);
-  const [hasEnabledFeedAudio, setHasEnabledFeedAudio] = useState(false);
+  const [hasEnabledFeedAudio, setHasEnabledFeedAudio] = useState(true);
+  const [isFeedMuted, setIsFeedMuted] = useState(false);
   const [brokenVideoIds, setBrokenVideoIds] = useState<Set<string>>(new Set());
   const [feedStatusNotice, setFeedStatusNotice] = useState('');
   const containerRef = useRef<HTMLDivElement>(null);
@@ -306,24 +307,17 @@ export default function App() {
 
   const stepFeedBy = (delta: number) => {
     const currentIndex = getCurrentFeedIndexFromScroll();
-    const currentMoment = feedMoments[currentIndex];
-
-    if (
-      delta > 0
-      && currentMoment?.type === 'video'
-      && currentMoment?.id
-      && !brokenVideoIds.has(currentMoment.id)
-      && activeVideoProgressSeconds < 0.5
-    ) {
-      showFeedNotice('Watch 0.5s before moving next.', 1200);
-      return;
-    }
 
     if (delta > 0 && currentIndex >= Math.max(0, feedMoments.length - 1)) {
       void refreshFeedAtEnd();
       return;
     }
     scrollToFeedIndex(currentIndex + delta);
+  };
+
+  const toggleFeedMute = () => {
+    setHasEnabledFeedAudio(true);
+    setIsFeedMuted((prev) => !prev);
   };
 
   const toggleActiveFeedVideo = () => {
@@ -336,7 +330,7 @@ export default function App() {
 
     if (activeVideo.paused) {
       setHasEnabledFeedAudio(true);
-      activeVideo.muted = false;
+      activeVideo.muted = isFeedMuted;
       activeVideo.play().catch(() => {
         // Best effort for keyboard shortcut.
       });
@@ -394,6 +388,12 @@ export default function App() {
         return;
       }
 
+      if (event.key.toLowerCase() === 'm') {
+        event.preventDefault();
+        toggleFeedMute();
+        return;
+      }
+
       if (event.key === 'ArrowDown') {
         event.preventDefault();
         stepFeedBy(1);
@@ -408,7 +408,7 @@ export default function App() {
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [viewMode, activeVideoIndex, feedMoments.length, activeVideoProgressSeconds, brokenVideoIds]);
+  }, [viewMode, activeVideoIndex, feedMoments.length, isFeedMuted]);
 
   useEffect(() => {
     if (feedMoments.length === 0) {
@@ -971,6 +971,7 @@ export default function App() {
                       isActive={index === activeVideoIndex} 
                       shouldAutoplay
                       feedAudioEnabled={hasEnabledFeedAudio}
+                      feedMuted={isFeedMuted}
                       onEnableFeedAudio={() => setHasEnabledFeedAudio(true)}
                       onActiveProgress={index === activeVideoIndex ? setActiveVideoProgressSeconds : undefined}
                       onVideoError={index === activeVideoIndex ? handleActiveVideoError : undefined}
