@@ -14,6 +14,7 @@ interface MomentCardProps {
   shouldPreloadMedia?: boolean;
   onDelete?: (id: string) => void;
   onShareToChat?: (moment: Moment) => void;
+  onVideoLoadingChange?: (isLoading: boolean) => void;
   currentUserName?: string;
 }
 
@@ -28,6 +29,7 @@ export const MomentCard: React.FC<MomentCardProps> = ({
   shouldPreloadMedia = true,
   onDelete,
   onShareToChat,
+  onVideoLoadingChange,
   currentUserName,
 }) => {
   const [liked, setLiked] = useState(moment.isLiked);
@@ -60,6 +62,12 @@ export const MomentCard: React.FC<MomentCardProps> = ({
   useEffect(() => {
     setIsVideoLoading(moment.type === 'video');
   }, [moment.id, moment.type, moment.url]);
+
+  useEffect(() => {
+    if (isActive && onVideoLoadingChange) {
+      onVideoLoadingChange(isVideoLoading);
+    }
+  }, [isVideoLoading, isActive, onVideoLoadingChange]);
 
   useEffect(() => {
     if (!shouldAttachMedia) return;
