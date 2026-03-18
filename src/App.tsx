@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { MomentCard } from './components/MomentCard';
 import { Chat } from './components/Chat';
 import { LoginPage } from './components/LoginPage';
@@ -259,7 +259,7 @@ export default function App() {
     return acc;
   }, {} as Record<string, Moment[]>);
 
-  const handleScroll = () => {
+  const handleScroll = useCallback(() => {
     setIsFeedScrolling(true);
     if (scrollIdleTimeoutRef.current) {
       clearTimeout(scrollIdleTimeoutRef.current);
@@ -283,7 +283,7 @@ export default function App() {
         return prev === bounded ? prev : bounded;
       });
     }
-  };
+  }, [feedMoments.length]);
 
   const scrollToFeedIndex = (index: number) => {
     if (!containerRef.current) return;
@@ -328,25 +328,33 @@ export default function App() {
 
   useEffect(() => {
     const container = containerRef.current;
-    if (container) {
-      container.addEventListener('scroll', handleScroll);
-      return () => {
-        container.removeEventListener('scroll', handleScroll);
-        if (scrollIdleTimeoutRef.current) {
-          clearTimeout(scrollIdleTimeoutRef.current);
-          scrollIdleTimeoutRef.current = null;
-        }
-        if (navigationLockRef.current) {
-          clearTimeout(navigationLockRef.current);
-          navigationLockRef.current = null;
-        }
-        if (feedNoticeTimeoutRef.current) {
-          clearTimeout(feedNoticeTimeoutRef.current);
-          feedNoticeTimeoutRef.current = null;
-        }
-      };
-    }
-  }, []);
+    if (!container) return;
+
+    container.addEventListener('scroll', handleScroll);
+    // Sync active index immediately in case browser restored scroll position.
+    handleScroll();
+
+    return () => {
+      container.removeEventListener('scroll', handleScroll);
+      if (scrollIdleTimeoutRef.current) {
+        clearTimeout(scrollIdleTimeoutRef.current);
+        scrollIdleTimeoutRef.current = null;
+      }
+      if (navigationLockRef.current) {
+        clearTimeout(navigationLockRef.current);
+        navigationLockRef.current = null;
+      }
+      if (feedNoticeTimeoutRef.current) {
+        clearTimeout(feedNoticeTimeoutRef.current);
+        feedNoticeTimeoutRef.current = null;
+      }
+    };
+  }, [handleScroll]);
+
+  useEffect(() => {
+    if (viewMode !== 'feed' || activeVideoIndex !== 0 || !containerRef.current) return;
+    containerRef.current.scrollTo({ top: 0, behavior: 'auto' });
+  }, [viewMode, activeVideoIndex, feedMoments.length]);
 
   useEffect(() => {
     if (feedMoments.length === 0) {
