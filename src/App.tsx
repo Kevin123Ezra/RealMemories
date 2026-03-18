@@ -326,6 +326,26 @@ export default function App() {
     scrollToFeedIndex(currentIndex + delta);
   };
 
+  const toggleActiveFeedVideo = () => {
+    if (viewMode !== 'feed' || !containerRef.current) return;
+    const activeVideo = containerRef.current.querySelector(
+      `video[data-feed-index="${activeVideoIndex}"]`,
+    ) as HTMLVideoElement | null;
+
+    if (!activeVideo) return;
+
+    if (activeVideo.paused) {
+      setHasEnabledFeedAudio(true);
+      activeVideo.muted = false;
+      activeVideo.play().catch(() => {
+        // Best effort for keyboard shortcut.
+      });
+      return;
+    }
+
+    activeVideo.pause();
+  };
+
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
@@ -355,6 +375,40 @@ export default function App() {
     if (viewMode !== 'feed' || activeVideoIndex !== 0 || !containerRef.current) return;
     containerRef.current.scrollTo({ top: 0, behavior: 'auto' });
   }, [viewMode, activeVideoIndex, feedMoments.length]);
+
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      const isTypingTarget = !!target && (
+        target.tagName === 'INPUT'
+        || target.tagName === 'TEXTAREA'
+        || target.tagName === 'SELECT'
+        || target.isContentEditable
+      );
+
+      if (isTypingTarget || viewMode !== 'feed') return;
+
+      if (event.code === 'Space') {
+        event.preventDefault();
+        toggleActiveFeedVideo();
+        return;
+      }
+
+      if (event.key === 'ArrowDown') {
+        event.preventDefault();
+        stepFeedBy(1);
+        return;
+      }
+
+      if (event.key === 'ArrowUp') {
+        event.preventDefault();
+        stepFeedBy(-1);
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [viewMode, activeVideoIndex, feedMoments.length, activeVideoProgressSeconds, brokenVideoIds]);
 
   useEffect(() => {
     if (feedMoments.length === 0) {
