@@ -17,6 +17,7 @@ interface MomentCardProps {
   shouldPreloadMedia?: boolean;
   onDelete?: (id: string) => void;
   onShareToChat?: (moment: Moment) => void;
+  onVideoError?: (momentId: string) => void;
   currentUserName?: string;
 }
 
@@ -34,6 +35,7 @@ export const MomentCard: React.FC<MomentCardProps> = ({
   shouldPreloadMedia = true,
   onDelete,
   onShareToChat,
+  onVideoError,
   currentUserName,
 }) => {
   const [liked, setLiked] = useState(moment.isLiked);
@@ -46,6 +48,8 @@ export const MomentCard: React.FC<MomentCardProps> = ({
   const [isPaused, setIsPaused] = useState(false);
   const [isVideoLoading, setIsVideoLoading] = useState(moment.type === 'video');
   const [hasUserStartedPlayback, setHasUserStartedPlayback] = useState(false);
+  const [videoSrc, setVideoSrc] = useState(moment.url);
+  const [hasRetriedVideoLoad, setHasRetriedVideoLoad] = useState(false);
   const videoRef = useRef<HTMLVideoElement>(null);
   const unfocusPauseTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isOwner = !!currentUserName && moment.user.name.toLowerCase() === currentUserName.toLowerCase();
@@ -65,6 +69,8 @@ export const MomentCard: React.FC<MomentCardProps> = ({
 
   useEffect(() => {
     setIsVideoLoading(moment.type === 'video');
+    setVideoSrc(moment.url);
+    setHasRetriedVideoLoad(false);
   }, [moment.id, moment.type, moment.url]);
 
   useEffect(() => {
@@ -222,6 +228,19 @@ export const MomentCard: React.FC<MomentCardProps> = ({
     }
   };
 
+  const handleVideoError = () => {
+    if (!hasRetriedVideoLoad) {
+      setHasRetriedVideoLoad(true);
+      const separator = moment.url.includes('?') ? '&' : '?';
+      setVideoSrc(`${moment.url}${separator}cb=${Date.now()}`);
+      setIsVideoLoading(true);
+      return;
+    }
+
+    setIsVideoLoading(false);
+    onVideoError?.(moment.id);
+  };
+
   return (
     <div 
       className="relative h-full w-full bg-black flex items-center justify-center snap-start overflow-hidden group"
@@ -240,7 +259,7 @@ export const MomentCard: React.FC<MomentCardProps> = ({
         >
           <video
             ref={videoRef}
-            src={moment.url}
+            src={videoSrc}
             data-feed-video="true"
             data-feed-index={String(feedIndex)}
             className="h-full w-full object-cover"
@@ -254,6 +273,7 @@ export const MomentCard: React.FC<MomentCardProps> = ({
             onLoadedData={() => setIsVideoLoading(false)}
             onWaiting={() => setIsVideoLoading(true)}
             onCanPlay={() => setIsVideoLoading(false)}
+            onError={handleVideoError}
             onPlay={() => setIsPaused(false)}
             onPause={() => setIsPaused(true)}
           />
