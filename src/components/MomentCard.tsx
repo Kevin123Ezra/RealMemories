@@ -9,12 +9,14 @@ interface MomentCardProps {
   slideDirection?: 1 | -1;
   isActive: boolean;
   shouldAutoplay?: boolean;
+  feedAudioEnabled?: boolean;
+  onEnableFeedAudio?: () => void;
+  onActiveProgress?: (seconds: number) => void;
   isScrollMuted?: boolean;
   shouldLoadMedia?: boolean;
   shouldPreloadMedia?: boolean;
   onDelete?: (id: string) => void;
   onShareToChat?: (moment: Moment) => void;
-  onVideoLoadingChange?: (isLoading: boolean) => void;
   currentUserName?: string;
 }
 
@@ -24,12 +26,14 @@ export const MomentCard: React.FC<MomentCardProps> = ({
   slideDirection = 1,
   isActive,
   shouldAutoplay = false,
+  feedAudioEnabled = false,
+  onEnableFeedAudio,
+  onActiveProgress,
   isScrollMuted = false,
   shouldLoadMedia = true,
   shouldPreloadMedia = true,
   onDelete,
   onShareToChat,
-  onVideoLoadingChange,
   currentUserName,
 }) => {
   const [liked, setLiked] = useState(moment.isLiked);
@@ -62,12 +66,6 @@ export const MomentCard: React.FC<MomentCardProps> = ({
   useEffect(() => {
     setIsVideoLoading(moment.type === 'video');
   }, [moment.id, moment.type, moment.url]);
-
-  useEffect(() => {
-    if (isActive && onVideoLoadingChange) {
-      onVideoLoadingChange(isVideoLoading);
-    }
-  }, [isVideoLoading, isActive, onVideoLoadingChange]);
 
   useEffect(() => {
     if (!shouldAttachMedia) return;
@@ -131,7 +129,9 @@ export const MomentCard: React.FC<MomentCardProps> = ({
 
   const togglePlayPause = () => {
     if (!videoRef.current) return;
-    if (!hasUserStartedPlayback) {
+
+    if (!feedAudioEnabled) {
+      onEnableFeedAudio?.();
       setHasUserStartedPlayback(true);
       videoRef.current.muted = false;
       if (videoRef.current.paused) {
@@ -201,6 +201,9 @@ export const MomentCard: React.FC<MomentCardProps> = ({
   const handleTimeUpdate = () => {
     if (videoRef.current) {
       setCurrentTime(videoRef.current.currentTime);
+      if (isActive && onActiveProgress) {
+        onActiveProgress(videoRef.current.currentTime);
+      }
     }
   };
 
@@ -243,7 +246,7 @@ export const MomentCard: React.FC<MomentCardProps> = ({
             className="h-full w-full object-cover"
             loop
             playsInline
-            muted={isScrollMuted || !isActive || !hasUserStartedPlayback}
+            muted={isScrollMuted || !isActive || !feedAudioEnabled}
             preload={shouldPreloadMedia ? 'auto' : shouldLoadMedia ? 'metadata' : 'none'}
             poster={moment.thumbnailUrl || undefined}
             onTimeUpdate={handleTimeUpdate}

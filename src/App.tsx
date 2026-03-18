@@ -56,7 +56,8 @@ export default function App() {
   const [galleryMediaFilter, setGalleryMediaFilter] = useState<'all' | 'video' | 'image'>('all');
   const [slideDirection, setSlideDirection] = useState<1 | -1>(1);
   const [storageUsage, setStorageUsage] = useState<{ usedBytes: number; quotaBytes: number; remainingBytes: number } | null>(null);
-  const [activeVideoLoading, setActiveVideoLoading] = useState(false);
+  const [activeVideoProgressSeconds, setActiveVideoProgressSeconds] = useState(0);
+  const [hasEnabledFeedAudio, setHasEnabledFeedAudio] = useState(false);
   const [feedStatusNotice, setFeedStatusNotice] = useState('');
   const containerRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -303,6 +304,13 @@ export default function App() {
 
   const stepFeedBy = (delta: number) => {
     const currentIndex = getCurrentFeedIndexFromScroll();
+    const currentMoment = feedMoments[currentIndex];
+
+    if (delta > 0 && currentMoment?.type === 'video' && activeVideoProgressSeconds < 0.5) {
+      showFeedNotice('Watch 0.5s before moving next.', 1200);
+      return;
+    }
+
     if (delta > 0 && currentIndex >= Math.max(0, feedMoments.length - 1)) {
       void refreshFeedAtEnd();
       return;
@@ -345,6 +353,10 @@ export default function App() {
       setActiveVideoIndex(boundedIndex);
     }
   }, [activeVideoIndex, feedMoments.length]);
+
+  useEffect(() => {
+    setActiveVideoProgressSeconds(0);
+  }, [activeVideoIndex]);
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const selectedFiles = Array.from(e.target.files || []) as File[];
@@ -878,12 +890,14 @@ export default function App() {
                       slideDirection={slideDirection}
                       isActive={index === activeVideoIndex} 
                       shouldAutoplay
+                      feedAudioEnabled={hasEnabledFeedAudio}
+                      onEnableFeedAudio={() => setHasEnabledFeedAudio(true)}
+                      onActiveProgress={index === activeVideoIndex ? setActiveVideoProgressSeconds : undefined}
                       isScrollMuted={isFeedScrolling}
                       shouldLoadMedia={index >= activeVideoIndex - FEED_MEDIA_LOOKBEHIND && index <= activeVideoIndex + FEED_MEDIA_PRELOAD_DISTANCE}
                       shouldPreloadMedia={index >= activeVideoIndex && index <= activeVideoIndex + FEED_MEDIA_PRELOAD_DISTANCE}
                       currentUserName={currentUser.name}
                       onShareToChat={handleShareVideoToChat}
-                      onVideoLoadingChange={index === activeVideoIndex ? setActiveVideoLoading : undefined}
                       onDelete={(id) => {
                         setUploadedMoments(prev => prev.filter(m => m.id !== id));
                         setFeedOrder(prev => prev.filter(m => m.id !== id));
@@ -928,7 +942,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => stepFeedBy(-1)}
-                    disabled={activeVideoIndex <= 0 || activeVideoLoading}
+                    disabled={activeVideoIndex <= 0}
                     className="pointer-events-auto w-11 h-11 rounded-full border border-white/20 bg-black/50 backdrop-blur-md text-white flex items-center justify-center disabled:opacity-30"
                     title="Previous"
                   >
@@ -937,7 +951,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => stepFeedBy(1)}
-                    disabled={activeVideoIndex >= feedMoments.length - 1 || activeVideoLoading}
+                    disabled={activeVideoIndex >= feedMoments.length - 1}
                     className="pointer-events-auto w-11 h-11 rounded-full border border-white/20 bg-black/50 backdrop-blur-md text-white flex items-center justify-center disabled:opacity-30"
                     title="Next"
                   >
