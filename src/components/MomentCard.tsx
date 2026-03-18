@@ -515,7 +515,7 @@ export const MomentCard: React.FC<MomentCardProps> = ({
       <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-black/20 pointer-events-none" />
 
       {/* Editorial Content Layout */}
-      <div className="absolute inset-0 p-6 md:p-12 flex flex-col justify-end pointer-events-none">
+      <div className="absolute inset-0 p-6 md:p-12 pb-[calc(7rem+env(safe-area-inset-bottom))] md:pb-12 flex flex-col justify-end pointer-events-none">
         <motion.div 
           initial={{ opacity: 0, y: 20 }}
           animate={{ opacity: isActive ? 1 : 0, y: isActive ? 0 : 20 }}
