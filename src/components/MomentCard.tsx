@@ -62,9 +62,6 @@ export const MomentCard: React.FC<MomentCardProps> = ({
   const uploadedAgeInMs = moment.uploadedAt ? Date.now() - new Date(moment.uploadedAt).getTime() : 0;
   const canDelete = isOwner && (!moment.uploadedAt || uploadedAgeInMs <= 3 * 24 * 60 * 60 * 1000);
   const capturedDate = new Date(moment.createdAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-  const uploadedDate = moment.uploadedAt
-    ? new Date(moment.uploadedAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
-    : null;
   const shouldAttachMedia = shouldLoadMedia || shouldPreloadMedia || isActive;
 
   const formatTime = (time: number) => {
@@ -514,8 +511,8 @@ export const MomentCard: React.FC<MomentCardProps> = ({
       {/* Minimal Overlay */}
       <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-black/20 pointer-events-none" />
 
-      {/* Editorial Content Layout */}
-      <div className="absolute inset-0 p-6 md:p-12 pb-[calc(7rem+env(safe-area-inset-bottom))] md:pb-12 flex flex-col justify-end pointer-events-none">
+      {/* Desktop Editorial Content Layout */}
+      <div className="hidden md:flex absolute inset-0 p-6 md:p-12 pb-[calc(7rem+env(safe-area-inset-bottom))] md:pb-12 flex-col justify-end pointer-events-none">
         <motion.div 
           initial={{ opacity: 0, y: 20 }}
           animate={{ opacity: isActive ? 1 : 0, y: isActive ? 0 : 20 }}
@@ -570,7 +567,6 @@ export const MomentCard: React.FC<MomentCardProps> = ({
 
             <div className="text-white/40 text-[10px] uppercase tracking-widest font-bold flex flex-col leading-tight">
               <span>Captured {capturedDate}</span>
-              {uploadedDate && <span>Uploaded {uploadedDate}</span>}
             </div>
             
             <div className="h-4 w-px bg-white/10" />
@@ -640,7 +636,7 @@ export const MomentCard: React.FC<MomentCardProps> = ({
               </>
             )}
 
-            {onDelete && canDelete && (
+            {onDelete && canDelete && !isMobileViewport && (
               <>
                 <div className="h-4 w-px bg-white/10" />
                 <button 
@@ -656,6 +652,66 @@ export const MomentCard: React.FC<MomentCardProps> = ({
             )}
           </div>
         </motion.div>
+      </div>
+
+      {/* Mobile TikTok-style UI */}
+      <div className="md:hidden pointer-events-none absolute inset-0">
+        <div className="absolute right-3 bottom-[calc(7.2rem+env(safe-area-inset-bottom))] z-40 flex flex-col items-center gap-4 pointer-events-auto">
+          <div className="w-11 h-11 rounded-full border border-white/30 overflow-hidden bg-black/30 backdrop-blur-sm">
+            <img src={moment.user.avatar} alt={moment.user.name} className="w-full h-full object-cover" referrerPolicy="no-referrer" />
+          </div>
+
+          <button
+            type="button"
+            onClick={(event) => {
+              event.stopPropagation();
+              void handleLike();
+            }}
+            className="flex flex-col items-center text-white"
+          >
+            <Heart
+              size={26}
+              className={`${liked ? 'text-red-500 fill-red-500' : 'text-white'}`}
+            />
+            <span className="text-[11px] font-semibold mt-1">{likesCount.toLocaleString()}</span>
+          </button>
+
+          {moment.type === 'video' && onShareToChat && (
+            <button
+              type="button"
+              onClick={(event) => {
+                event.stopPropagation();
+                onShareToChat(moment);
+              }}
+              className="flex flex-col items-center text-white"
+              title="Share"
+            >
+              <Send size={24} />
+              <span className="text-[11px] font-semibold mt-1">Share</span>
+            </button>
+          )}
+
+          {moment.type === 'video' && (
+            <button
+              type="button"
+              onClick={(event) => {
+                event.stopPropagation();
+                toggleMuteState();
+              }}
+              className="flex flex-col items-center text-white"
+              title={isMuted ? 'Unmute (M)' : 'Mute (M)'}
+            >
+              {isMuted || volume === 0 ? <VolumeX size={24} /> : <Volume2 size={24} />}
+              <span className="text-[11px] font-semibold mt-1">Sound</span>
+            </button>
+          )}
+        </div>
+
+        <div className="absolute left-3 right-20 bottom-[calc(6.6rem+env(safe-area-inset-bottom))] z-40 pointer-events-none">
+          <p className="text-white text-sm font-semibold mb-1">@{moment.user.name}</p>
+          <p className="text-white/90 text-sm leading-snug mb-1 line-clamp-2">{moment.description}</p>
+          <p className="text-white/70 text-xs uppercase tracking-wide">{moment.location} • {capturedDate}</p>
+        </div>
       </div>
 
       {/* Double Click Heart Animation */}
