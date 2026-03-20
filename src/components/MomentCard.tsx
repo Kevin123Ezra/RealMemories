@@ -130,6 +130,18 @@ export const MomentCard: React.FC<MomentCardProps> = ({
 
   const toggleMuteState = () => {
     const mediaElement = videoRef.current;
+
+    if (moment.type === 'video' && isActive && !hasUserStartedPlayback) {
+      setHasUserStartedPlayback(true);
+      const restoreVolume = Math.max(0.05, previousVolumeRef.current || 1);
+      setVolume(restoreVolume);
+      setIsMuted(false);
+      if (mediaElement && mediaElement.paused) {
+        mediaElement.play().catch(() => console.log('Playback blocked'));
+      }
+      return;
+    }
+
     setIsMuted((prev) => {
       const nextMuted = !prev;
       if (nextMuted) {
@@ -173,6 +185,15 @@ export const MomentCard: React.FC<MomentCardProps> = ({
       }
     }
   }, [hasUserStartedPlayback, isActive, isScrollMuted, shouldAttachMedia, shouldAutoplay]);
+
+  useEffect(() => {
+    if (moment.type !== 'video' || !videoRef.current) return;
+    if (!isActive || isScrollMuted) {
+      videoRef.current.pause();
+      setPlaybackRate(1);
+      setIsPaused(true);
+    }
+  }, [isActive, isScrollMuted, moment.type]);
 
   useEffect(() => {
     if (!videoRef.current) return;
@@ -450,8 +471,11 @@ export const MomentCard: React.FC<MomentCardProps> = ({
             data-feed-video="true"
             data-feed-index={String(feedIndex)}
             className={`h-full w-full ${isMobileViewport && isLandscapeVideo ? 'object-contain' : 'object-cover'}`}
+            controls={false}
             loop
             playsInline
+            x-webkit-airplay="deny"
+            airplay="deny"
             controlsList="noremoteplayback nodownload nofullscreen"
             disablePictureInPicture
             disableRemotePlayback
@@ -480,7 +504,7 @@ export const MomentCard: React.FC<MomentCardProps> = ({
                   event.stopPropagation();
                   void openFullscreenLandscape();
                 }}
-                className="absolute bottom-6 left-1/2 -translate-x-1/2 z-40 px-4 h-10 rounded-full bg-black/55 border border-white/25 text-white flex items-center justify-center gap-2 hover:bg-black/70 transition-all"
+                className="absolute bottom-[calc(10.8rem+env(safe-area-inset-bottom))] left-1/2 -translate-x-1/2 z-40 px-4 h-10 rounded-full bg-black/55 border border-white/25 text-white flex items-center justify-center gap-2 hover:bg-black/70 transition-all"
                 title="Full screen"
               >
                 <Maximize size={16} />
@@ -755,7 +779,7 @@ export const MomentCard: React.FC<MomentCardProps> = ({
         )}
       </AnimatePresence>
 
-      {moment.type === 'video' && isPaused && isActive && (
+      {moment.type === 'video' && isPaused && isActive && !isMobileViewport && (
         <button
           type="button"
           onClick={(e) => {
