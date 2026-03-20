@@ -65,6 +65,8 @@ export default function App() {
   const navigationLockRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const feedNoticeTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const scrollSessionStartIndexRef = useRef<number | null>(null);
+  const touchStartYRef = useRef<number | null>(null);
+  const touchStartIndexRef = useRef<number | null>(null);
   const lastEndRefreshAtRef = useRef(0);
   const [feedOrder, setFeedOrder] = useState<Moment[]>([]);
   const [seenIds, setSeenIds] = useState<Set<string>>(new Set());
@@ -415,6 +417,33 @@ export default function App() {
       return;
     }
     scrollToFeedIndex(currentIndex + delta);
+  };
+
+  const handleFeedTouchStart = (event: React.TouchEvent<HTMLDivElement>) => {
+    if (!window.matchMedia('(max-width: 767px)').matches) return;
+    touchStartYRef.current = event.touches[0]?.clientY ?? null;
+    touchStartIndexRef.current = getCurrentFeedIndexFromScroll();
+  };
+
+  const handleFeedTouchEnd = (event: React.TouchEvent<HTMLDivElement>) => {
+    if (!window.matchMedia('(max-width: 767px)').matches) return;
+
+    const startY = touchStartYRef.current;
+    const startIndex = touchStartIndexRef.current;
+    const endY = event.changedTouches[0]?.clientY ?? null;
+    touchStartYRef.current = null;
+    touchStartIndexRef.current = null;
+
+    if (startY === null || startIndex === null || endY === null) return;
+
+    const deltaY = endY - startY;
+    if (Math.abs(deltaY) < 18) {
+      scrollToFeedIndex(startIndex);
+      return;
+    }
+
+    const direction = deltaY < 0 ? 1 : -1;
+    scrollToFeedIndex(startIndex + direction);
   };
 
   useEffect(() => {
@@ -1028,6 +1057,8 @@ export default function App() {
             <div 
               ref={containerRef}
               className="h-full w-full overflow-y-scroll snap-y snap-mandatory no-scrollbar"
+              onTouchStart={handleFeedTouchStart}
+              onTouchEnd={handleFeedTouchEnd}
             >
               {feedMoments.length > 0 ? (
                 feedMoments.map((moment, index) => (
