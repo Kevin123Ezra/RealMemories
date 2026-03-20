@@ -64,6 +64,7 @@ export default function App() {
   const scrollIdleTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const navigationLockRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const feedNoticeTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const scrollSessionStartIndexRef = useRef<number | null>(null);
   const lastEndRefreshAtRef = useRef(0);
   const [feedOrder, setFeedOrder] = useState<Moment[]>([]);
   const [seenIds, setSeenIds] = useState<Set<string>>(new Set());
@@ -122,13 +123,13 @@ export default function App() {
     }
   };
 
-  const handleShareVideoToChat = async (moment: Moment) => {
-    if (moment.type !== 'video' || !currentUser) return;
+  const handleShareMomentToChat = async (moment: Moment) => {
+    if (!currentUser) return;
 
     const sharedMessage = {
       id: `${Date.now()}-share`,
       type: 'text',
-      text: 'Shared a video shortcut from gallery',
+      text: 'Shared a moment shortcut from gallery',
       sharedMomentId: moment.id,
       sharedMomentType: moment.type,
       sharedMomentDescription: moment.description,
@@ -149,8 +150,8 @@ export default function App() {
       });
       window.dispatchEvent(new CustomEvent('moments-chat-message-sent', { detail: sharedMessage }));
     } catch (err) {
-      console.error('Failed to share video to chat:', err);
-      alert('Failed to share this video to chat.');
+      console.error('Failed to share moment to chat:', err);
+      alert('Failed to share this moment to chat.');
     }
   };
 
@@ -332,11 +333,42 @@ export default function App() {
 
   const handleScroll = () => {
     setIsFeedScrolling(true);
+    if (scrollSessionStartIndexRef.current === null) {
+      scrollSessionStartIndexRef.current = activeVideoIndex;
+    }
     if (scrollIdleTimeoutRef.current) {
       clearTimeout(scrollIdleTimeoutRef.current);
     }
     scrollIdleTimeoutRef.current = setTimeout(() => {
+      const isMobileViewport = window.matchMedia('(max-width: 767px)').matches;
+      const sessionStartIndex = scrollSessionStartIndexRef.current;
+
+      if (isMobileViewport && sessionStartIndex !== null && containerRef.current) {
+        const viewportHeight = containerRef.current.clientHeight;
+        if (viewportHeight > 0) {
+          const rawIndex = Math.round(containerRef.current.scrollTop / viewportHeight);
+          if (Number.isFinite(rawIndex)) {
+            const boundedIndex = Math.max(0, Math.min(rawIndex, Math.max(0, feedMoments.length - 1)));
+            const delta = boundedIndex - sessionStartIndex;
+            if (Math.abs(delta) > 1) {
+              const clampedIndex = sessionStartIndex + (delta > 0 ? 1 : -1);
+              setActiveVideoIndex((prev) => {
+                if (prev !== clampedIndex) {
+                  setSlideDirection(clampedIndex > prev ? 1 : -1);
+                }
+                return clampedIndex;
+              });
+              containerRef.current.scrollTo({
+                top: clampedIndex * viewportHeight,
+                behavior: 'smooth',
+              });
+            }
+          }
+        }
+      }
+
       setIsFeedScrolling(false);
+      scrollSessionStartIndexRef.current = null;
       scrollIdleTimeoutRef.current = null;
     }, FEED_SCROLL_IDLE_MS);
 
@@ -364,6 +396,7 @@ export default function App() {
     const bounded = Math.max(0, Math.min(index, Math.max(0, feedMoments.length - 1)));
     setSlideDirection(bounded > currentIndex ? 1 : -1);
     setIsFeedScrolling(false);
+    scrollSessionStartIndexRef.current = null;
     setActiveVideoIndex(bounded);
     containerRef.current.scrollTo({
       top: bounded * containerRef.current.clientHeight,
@@ -406,6 +439,7 @@ export default function App() {
           clearTimeout(scrollIdleTimeoutRef.current);
           scrollIdleTimeoutRef.current = null;
         }
+        scrollSessionStartIndexRef.current = null;
         if (navigationLockRef.current) {
           clearTimeout(navigationLockRef.current);
           navigationLockRef.current = null;
@@ -1008,7 +1042,7 @@ export default function App() {
                       shouldLoadMedia={index >= activeVideoIndex - FEED_MEDIA_LOOKBEHIND && index <= activeVideoIndex + FEED_MEDIA_PRELOAD_DISTANCE}
                       shouldPreloadMedia={index >= activeVideoIndex && index <= activeVideoIndex + FEED_MEDIA_PRELOAD_DISTANCE}
                       currentUserName={currentUser.name}
-                      onShareToChat={handleShareVideoToChat}
+                      onShareToChat={handleShareMomentToChat}
                       onDelete={(id) => {
                         setUploadedMoments(prev => prev.filter(m => m.id !== id));
                         setFeedOrder(prev => prev.filter(m => m.id !== id));
@@ -1049,7 +1083,7 @@ export default function App() {
               )}
 
               {feedMoments.length > 1 && (
-                <div className="pointer-events-none absolute right-4 md:right-8 top-1/2 -translate-y-1/2 z-40 flex flex-col gap-3">
+                <div className="pointer-events-none absolute right-4 md:right-8 top-1/2 -translate-y-1/2 z-40 hidden md:flex flex-col gap-3">
                   <button
                     type="button"
                     onClick={() => stepFeedBy(-1)}
