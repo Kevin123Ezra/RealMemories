@@ -129,6 +129,7 @@ export const MomentCard: React.FC<MomentCardProps> = ({
   };
 
   const toggleMuteState = () => {
+    const mediaElement = videoRef.current;
     setIsMuted((prev) => {
       const nextMuted = !prev;
       if (nextMuted) {
@@ -139,6 +140,16 @@ export const MomentCard: React.FC<MomentCardProps> = ({
       } else {
         const restoreVolume = Math.max(0.05, previousVolumeRef.current || 1);
         setVolume(restoreVolume);
+
+        // Treat an explicit unmute as a user gesture so mobile can play with audio immediately.
+        if (moment.type === 'video' && isActive) {
+          if (!hasUserStartedPlayback) {
+            setHasUserStartedPlayback(true);
+          }
+          if (mediaElement && mediaElement.paused) {
+            mediaElement.play().catch(() => console.log('Playback blocked'));
+          }
+        }
       }
       return nextMuted;
     });
@@ -441,6 +452,9 @@ export const MomentCard: React.FC<MomentCardProps> = ({
             className={`h-full w-full ${isMobileViewport && isLandscapeVideo ? 'object-contain' : 'object-cover'}`}
             loop
             playsInline
+            controlsList="noremoteplayback nodownload nofullscreen"
+            disablePictureInPicture
+            disableRemotePlayback
             muted={isScrollMuted || !isActive || !hasUserStartedPlayback || isMuted}
             preload={shouldPreloadMedia ? 'auto' : shouldLoadMedia ? 'metadata' : 'none'}
             poster={moment.thumbnailUrl || undefined}
@@ -676,21 +690,6 @@ export const MomentCard: React.FC<MomentCardProps> = ({
             <span className="text-[11px] font-semibold mt-1">{likesCount.toLocaleString()}</span>
           </button>
 
-          {moment.type === 'video' && onShareToChat && (
-            <button
-              type="button"
-              onClick={(event) => {
-                event.stopPropagation();
-                onShareToChat(moment);
-              }}
-              className="flex flex-col items-center text-white"
-              title="Share"
-            >
-              <Send size={24} />
-              <span className="text-[11px] font-semibold mt-1">Share</span>
-            </button>
-          )}
-
           {moment.type === 'video' && (
             <button
               type="button"
@@ -703,6 +702,21 @@ export const MomentCard: React.FC<MomentCardProps> = ({
             >
               {isMuted || volume === 0 ? <VolumeX size={24} /> : <Volume2 size={24} />}
               <span className="text-[11px] font-semibold mt-1">Sound</span>
+            </button>
+          )}
+
+          {moment.type === 'video' && onShareToChat && (
+            <button
+              type="button"
+              onClick={(event) => {
+                event.stopPropagation();
+                onShareToChat(moment);
+              }}
+              className="flex flex-col items-center text-white"
+              title="Share"
+            >
+              <Send size={24} />
+              <span className="text-[11px] font-semibold mt-1">Share</span>
             </button>
           )}
         </div>
