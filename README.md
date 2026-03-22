@@ -1,4 +1,4 @@
-# Real Memories
+# Real Moments
 
 A private, vertical-scroll media sharing app for capturing and reliving real moments — restaurant visits, beach trips, city walks, and everything in between.
 
