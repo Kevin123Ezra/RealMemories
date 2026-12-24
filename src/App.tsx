@@ -51,7 +51,6 @@ interface StorageUsage {
 
 const STORAGE_LABELS: Record<string, string> = {
   r2: 'Cloudflare R2 media usage',
-  supabase: 'Supabase media usage',
   local: 'Local uploads folder',
 };
 

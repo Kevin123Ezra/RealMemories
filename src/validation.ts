@@ -13,7 +13,7 @@ export const isValidMoment = (value: any): boolean =>
   && Number.isFinite(value.likes)
   && !Number.isNaN(new Date(value.createdAt ?? NaN).getTime());
 
-// The blob store also holds private data files (data/users.json, data/chat-messages.json),
+// The R2 bucket also holds private data files (data/users.json, data/chat-messages.json),
 // so the media proxy may only serve the upload folders. ".." is rejected in encoded form too,
 // because URL parsing would otherwise resolve it back into data/.
 export const isMediaPathname = (pathname: string): boolean => {

@@ -2,7 +2,7 @@
 
 A private, vertical-scroll media sharing app for capturing and reliving real moments — restaurant visits, beach trips, city walks, and everything in between.
 
-Built with React, TypeScript, Node.js, and Socket.IO. Deployable on Vercel with cloud media storage via Vercel Blob.
+Built with React, TypeScript, Node.js, and Socket.IO. Deployable on Vercel with storage on Cloudflare R2.
 
 A full technical handoff, including architecture, data flows, known gaps and suggested next steps, is in [project_handoff.md](project_handoff.md).
 
@@ -19,7 +19,7 @@ A full technical handoff, including architecture, data flows, known gaps and sug
 - **Delete control** — only the uploader can delete their own content, and only within 3 days
 - **Video playback** — click anywhere to play/pause; hold to double the speed; `M` to mute; auto-pauses after 5 seconds when the tab loses focus
 - **Private collection login** — two default accounts plus open registration (see Security notes)
-- **Vercel Blob storage** — uploaded media is stored in Vercel's CDN for production use (or Supabase Storage when configured)
+- **Cloudflare R2 storage** — media, moments, chat and accounts are kept in one private R2 bucket in production
 
 ---
 
@@ -29,7 +29,7 @@ A full technical handoff, including architecture, data flows, known gaps and sug
 |---|---|
 | Frontend | React 19, TypeScript, Vite, Tailwind CSS, Motion |
 | Backend | Node.js, Express 4, Socket.IO (dev only) |
-| Storage | Vercel Blob (default), Supabase Storage (optional), local `uploads/` (dev) |
+| Storage | Cloudflare R2 (production), local files and `uploads/` (dev) |
 | Realtime | Socket.IO (dev), 3 second polling (production) |
 | Icons | Lucide React |
 
@@ -53,24 +53,15 @@ A full technical handoff, including architecture, data flows, known gaps and sug
    AUTH_SECRET=
    SEED_PASSWORD_CORALGAMIN=
    SEED_PASSWORD_KEVNEZRA=
-   BLOB_READ_WRITE_TOKEN=
-   BLOB_ACCESS=private
+   R2_ACCESS_KEY_ID=
+   R2_SECRET_ACCESS_KEY=
+   R2_BUCKET_NAME=
+   R2_ENDPOINT=
    ```
 
-   > Get your token from [Vercel Dashboard](https://vercel.com) → Storage → Blob → your store → `.env.local` button.
-   > Keep `BLOB_ACCESS=private`. The store also holds the user, chat and moment data files, and in public mode those have public URLs. Private media is served through the `/api/blob` proxy, which only serves uploads. That proxy also forwards `Range` requests, which is what lets video scrubbing work.
-   > In local dev without a token, uploads are saved to the `uploads/` folder instead.
-   >
-   > Optional Supabase Storage configuration (needed for large chunked uploads and the Storage usage panel):
-   >
-   > ```env
-   > SUPABASE_URL=https://your-project.supabase.co
-   > SUPABASE_SERVICE_ROLE_KEY=your-service-key
-   > SUPABASE_STORAGE_BUCKET=media
-   > SUPABASE_STORAGE_QUOTA_BYTES=1073741824
-   > ```
-   >
-   > The Supabase bucket is created as public. The service key bypasses row-level security, so keep it server-side only.
+   > Create the bucket and an R2 API token with read and write access to it in the Cloudflare dashboard. `R2_ENDPOINT` looks like `https://<account-id>.r2.cloudflarestorage.com`.
+   > **Keep the bucket private** (no public development URL or custom domain). It also holds the account, chat and moment files. The app serves media itself through `/api/r2`, which only allows uploads and supports video seeking.
+   > In local dev without these, uploads are saved to the `uploads/` folder. Dev always keeps moments, chat and accounts in local files, never in the bucket.
 
 3. **Run the dev server**
 
@@ -89,10 +80,11 @@ A full technical handoff, including architecture, data flows, known gaps and sug
 ## Project Structure
 
 ```
-├── api/[...route].ts    # Production API: all /api routes and the private blob proxy
+├── api/[...route].ts    # Production API: all /api routes and the media proxy
 ├── server.ts            # Dev API + Socket.IO + static/Vite server (port 3000, or PORT)
 ├── auth.ts              # Passwords and signed tokens, used by both servers
 ├── rules.ts             # Like, delete and chat rules, used by both servers
+├── storage.ts           # Reads and safely updates the JSON lists in R2 (production)
 ├── src/
 │   ├── App.tsx             # Root component — feed, gallery, upload, profile, storage modals
 │   ├── main.tsx            # React entry point
@@ -121,8 +113,8 @@ A full technical handoff, including architecture, data flows, known gaps and sug
 
 1. Push this repo to GitHub.
 2. Import into [Vercel](https://vercel.com/new).
-3. Add `AUTH_SECRET`, `SEED_PASSWORD_CORALGAMIN`, `SEED_PASSWORD_KEVNEZRA`, `BLOB_READ_WRITE_TOKEN` and `BLOB_ACCESS=private` in **Project Settings → Environment Variables**.
-4. Add the optional Supabase variables if you want large uploads and the Storage panel.
+3. Add `AUTH_SECRET`, `SEED_PASSWORD_CORALGAMIN`, `SEED_PASSWORD_KEVNEZRA`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET_NAME` and `R2_ENDPOINT` in **Project Settings → Environment Variables**.
+4. Check in Cloudflare that public access to the bucket is off.
 5. Deploy.
 
 > **Note:** Vercel's serverless runtime does not support persistent WebSocket connections. Socket.IO runs only with `npm run dev`. In production the chat polls every 3 seconds.
@@ -143,9 +135,9 @@ A full technical handoff, including architecture, data flows, known gaps and sug
 
 ## Data and storage
 
-- **Moments** are stored in a JSON array. In dev the file is `moments.json`; on Vercel it is a JSON blob at `data/moments.json`.
+- **Moments** are stored in a JSON array. In dev the file is `moments.json`; in production it is `data/moments.json` in the R2 bucket.
 - **Chat messages** are stored the same way (`chat-messages.json` or `data/chat-messages.json`).
-- **Uploaded media** goes to Vercel Blob by default (`moments/...` and `chat/...` folders). With Supabase configured, media goes to the Supabase bucket instead, and large files use a chunked upload flow.
+- **Uploaded media** goes to the R2 bucket (`moments/...` and `chat/...` folders). Files over 3 MB are uploaded in chunks.
 - **User preferences** (signed-in user, seen moment ids, last seen chat message, chat cache, avatar override) are stored in the browser's `localStorage`.
 
 There is no database. Writes replace the whole array, so this is fine for a small group and not for many concurrent users.
@@ -165,7 +157,7 @@ There is no database. Writes replace the whole array, so this is fine for a smal
 
 - Logins are checked by the server. The server issues a signed token after checking the password. The two default accounts, `coralgamin` and `kevnezra`, are created the first time the app runs with no stored users. Their passwords come from `SEED_PASSWORD_CORALGAMIN` and `SEED_PASSWORD_KEVNEZRA`; changing those later has no effect. In dev, a missing one is replaced by a random password printed in the terminal.
 - In production, nobody can sign in or register until `AUTH_SECRET` is set.
-- Every API route needs the signed token, except signing in, registering and the media proxies (`/api/blob`, `/api/r2`). Browsers cannot send a token from `<img>` and `<video>`, so anyone who has a media URL can open it.
+- Every API route needs the signed token, except signing in, registering and the media proxy (`/api/r2`). Browsers cannot send a token from `<img>` and `<video>`, so anyone who has a media URL can open it.
 - Ownership of moments and chat messages is checked with the signed token.
 - Do not commit real tokens. The `.gitignore` already excludes `.env*` except `.env.example`.
 
@@ -173,20 +165,19 @@ There is no database. Writes replace the whole array, so this is fine for a smal
 
 ## Troubleshooting
 
-- **Uploads fail with a size error.** Single requests are capped at 3 MB. Big files use chunked uploads, which in production need Cloudflare R2 or Supabase Storage. Without either, keep files under 3 MB.
-- **The Storage panel says "Unavailable".** In production `/api/storage/usage` needs Cloudflare R2 or Supabase.
+- **Uploads fail with a size error.** Single requests are capped at 3 MB. The app sends bigger files in chunks, up to 250 MB.
+- **The Storage panel says "Unavailable".** The server could not read the R2 bucket. Check the `R2_` variables.
 - **Video shows a blank poster.** Thumbnails are not generated yet, so the poster is empty.
-- **Deleting a moment still uses space.** Media is not deleted. Clean it up manually in Vercel Blob or Supabase.
-- **Chat feels slow on Vercel.** The app checks every 3 seconds, but reads go through Vercel's cache, so a new message can take up to about a minute to appear. Uncached reads would use up the free Blob allowance within hours. Real-time needs Socket.IO in a long-running server or a realtime service.
+- **Deleting a moment still uses space.** Media is not deleted. Clean it up manually in the R2 bucket.
+- **Chat has a short delay on Vercel.** The app checks for messages every 3 seconds. Real-time needs Socket.IO in a long-running server or a realtime service.
 
 ---
 
 ## Known limitations
 
-- No database. All data lives in a JSON file or JSON blob, so every change rewrites the whole file. With `BLOB_ACCESS=private`, simultaneous changes are detected and retried. In public mode they can still overwrite each other.
+- No database. Each list is one JSON file, so every change rewrites the whole file. Simultaneous changes are detected and retried.
 - Registration is open: anyone who can reach the site can create an account and see everything.
 - No real-time chat in production. Socket.IO exists only in the dev server.
 - No thumbnails. `thumbnailUrl` is always empty for uploads.
-- In production, chunked uploads and the Storage panel require Cloudflare R2 or Supabase.
 - There are no tests and no linter rules. `npm run lint` only checks types.
 - Deleted moments keep their media in storage.

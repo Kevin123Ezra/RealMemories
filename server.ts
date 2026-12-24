@@ -8,7 +8,6 @@ import os from 'os';
 import fs from 'fs';
 import { Readable } from 'stream';
 import multer from 'multer';
-import { get, put } from '@vercel/blob';
 import { S3Client, PutObjectCommand, GetObjectCommand, HeadObjectCommand, ListObjectsV2Command } from '@aws-sdk/client-s3';
 import { login as authLogin, userFromAuthHeader, register as authRegister, defaultUsers, type StoredUser, type AuthUser } from './auth';
 import { isMediaPathname, isValidMoment } from './src/validation';
@@ -51,35 +50,15 @@ async function startServer() {
     fs.writeFileSync(USERS_FILE, JSON.stringify(users, null, 2));
   };
   const UPLOADS_DIR = path.join(process.cwd(), 'uploads');
-  const BLOB_ACCESS_MODE = process.env.BLOB_ACCESS === 'private' ? 'private' : 'public';
 
   const R2_ENDPOINT = (process.env.R2_ENDPOINT || '').replace(/\/$/, '');
   const R2_ACCESS_KEY_ID = process.env.R2_ACCESS_KEY_ID || '';
   const R2_SECRET_ACCESS_KEY = process.env.R2_SECRET_ACCESS_KEY || '';
   const R2_BUCKET = process.env.R2_BUCKET_NAME || '';
-  const R2_PUBLIC_URL = (process.env.R2_PUBLIC_URL || '').replace(/\/$/, '');
   const hasR2 = Boolean(R2_ENDPOINT && R2_ACCESS_KEY_ID && R2_SECRET_ACCESS_KEY && R2_BUCKET);
   const r2Client = hasR2
     ? new S3Client({ region: 'auto', endpoint: R2_ENDPOINT, credentials: { accessKeyId: R2_ACCESS_KEY_ID, secretAccessKey: R2_SECRET_ACCESS_KEY } })
     : null;
-
-  const isPrivateBlobUrl = (value: string) => {
-    try {
-      const parsed = new URL(value);
-      return parsed.hostname.endsWith('.private.blob.vercel-storage.com');
-    } catch {
-      return false;
-    }
-  };
-
-  const toBlobPathname = (value: string) => {
-    try {
-      const parsed = new URL(value);
-      return parsed.pathname.replace(/^\/+/, '');
-    } catch {
-      return '';
-    }
-  };
 
   // A missing or empty file is an empty list. A damaged one throws, so it is never overwritten.
   const readJsonArray = (filePath: string): any[] => {
@@ -107,17 +86,17 @@ async function startServer() {
     fs.mkdirSync(UPLOADS_DIR);
   }
 
-  // Use memory storage so files can be forwarded to Vercel Blob.
+  // Use memory storage so files can be forwarded to R2.
   const upload = multer({ storage: multer.memoryStorage() });
 
   app.use(express.json());
   app.use('/uploads', express.static(UPLOADS_DIR));
 
-  // Everything except signing in and the media proxies needs a valid token.
-  // Browsers cannot send a token from <img> and <video>, so the proxies stay open.
+  // Everything except signing in and the media proxy needs a valid token.
+  // Browsers cannot send a token from <img> and <video>, so the proxy stays open.
   app.use('/api', (req, res, next) => {
     const user = userFromAuthHeader(req.header('authorization'));
-    if (!user && !req.path.startsWith('/auth/') && req.path !== '/blob' && req.path !== '/r2') {
+    if (!user && !req.path.startsWith('/auth/') && req.path !== '/r2') {
       return res.status(401).json({ error: 'Not authenticated.' });
     }
     res.locals.user = user;
@@ -157,67 +136,6 @@ async function startServer() {
       return res.status(401).json({ error: 'Not authenticated.' });
     }
     return res.json({ user });
-  });
-
-  // Proxy private blobs through the backend so browser media elements can load them.
-  app.get('/api/blob', async (req, res) => {
-    if (BLOB_ACCESS_MODE !== 'private') {
-      return res.status(400).json({ error: 'Blob proxy is only needed for private blob mode.' });
-    }
-
-    const pathnameQuery = typeof req.query.pathname === 'string' ? req.query.pathname : '';
-    const urlQuery = typeof req.query.url === 'string' ? req.query.url : '';
-
-    if (!pathnameQuery && !urlQuery) {
-      return res.status(400).json({ error: 'Missing pathname or url query.' });
-    }
-
-    if (urlQuery && !isPrivateBlobUrl(urlQuery)) {
-      return res.status(400).json({ error: 'Only private Vercel Blob URLs are allowed.' });
-    }
-
-    const pathname = pathnameQuery || toBlobPathname(urlQuery);
-    if (!isMediaPathname(pathname)) {
-      return res.status(400).json({ error: 'Invalid blob pathname.' });
-    }
-
-    try {
-      const result = await get(pathname, {
-        access: 'private',
-        token: process.env.BLOB_READ_WRITE_TOKEN,
-        ifNoneMatch: typeof req.headers['if-none-match'] === 'string' ? req.headers['if-none-match'] : undefined,
-      });
-
-      if (!result) {
-        return res.status(404).send('Not found');
-      }
-
-      if (result.statusCode === 304) {
-        res.setHeader('ETag', result.blob.etag);
-        res.setHeader('Cache-Control', 'private, no-cache');
-        return res.status(304).end();
-      }
-
-      if (result.statusCode !== 200 || !result.stream) {
-        return res.status(404).send('Not found');
-      }
-
-      res.setHeader('Content-Type', result.blob.contentType || 'application/octet-stream');
-      res.setHeader('X-Content-Type-Options', 'nosniff');
-      res.setHeader('Cache-Control', 'private, no-cache');
-      res.setHeader('ETag', result.blob.etag);
-
-      const streamMaybeWeb = result.stream as unknown;
-      if (streamMaybeWeb && typeof (streamMaybeWeb as NodeJS.ReadableStream).pipe === 'function') {
-        (streamMaybeWeb as NodeJS.ReadableStream).pipe(res);
-        return;
-      }
-
-      Readable.fromWeb(result.stream as any).pipe(res);
-    } catch (error) {
-      console.error('Failed to stream private blob:', error);
-      return res.status(500).json({ error: 'Failed to load private blob.' });
-    }
   });
 
   // Proxy R2 objects through the backend so feed media keeps working without presigned URLs.
@@ -291,7 +209,7 @@ async function startServer() {
     res.json(readJsonArray(DATA_FILE));
   });
 
-  // Store a file in R2 or Vercel Blob, or on disk when neither is configured.
+  // Store a file in R2, or on disk when R2 is not configured.
   const storeMedia = async (buffer: Buffer, originalName: string, mimeType: string, folder: string) => {
     const fileExtension = path.extname(originalName);
     const safeBaseName = path
@@ -308,31 +226,18 @@ async function startServer() {
           Body: buffer,
           ContentType: mimeType,
         }));
-        const url = R2_PUBLIC_URL
-          ? `${R2_PUBLIC_URL}/${objectPath}`
-          : `/api/r2?pathname=${encodeURIComponent(objectPath)}`;
-        return { url, provider: 'r2', path: objectPath, bucket: R2_BUCKET };
+        return { url: `/api/r2?pathname=${encodeURIComponent(objectPath)}`, provider: 'r2', path: objectPath, bucket: R2_BUCKET };
       }
-
-      const blob = await put(objectPath, buffer, {
-        access: BLOB_ACCESS_MODE,
-        token: process.env.BLOB_READ_WRITE_TOKEN,
-        contentType: mimeType,
-      });
-      const url = BLOB_ACCESS_MODE === 'private'
-        ? `/api/blob?pathname=${encodeURIComponent(toBlobPathname(blob.url))}`
-        : blob.url;
-      return { url, blobUrl: blob.url, provider: 'blob' };
+      if (process.env.NODE_ENV === 'production') throw new Error('R2 is not configured.');
     } catch (cloudError) {
       if (process.env.NODE_ENV === 'production') throw cloudError;
-      // Local fallback keeps development working without storage credentials.
-      if (r2Client || process.env.BLOB_READ_WRITE_TOKEN) {
-        console.error('Cloud upload failed, saving to the local uploads folder instead:', cloudError);
-      }
-      const localFileName = `${Date.now()}-${Math.round(Math.random() * 1e9)}${fileExtension}`;
-      fs.writeFileSync(path.join(UPLOADS_DIR, localFileName), buffer);
-      return { url: `/uploads/${localFileName}`, provider: 'local' };
+      console.error('R2 upload failed, saving to the local uploads folder instead:', cloudError);
     }
+
+    // Local fallback keeps development working without storage credentials.
+    const localFileName = `${Date.now()}-${Math.round(Math.random() * 1e9)}${fileExtension}`;
+    fs.writeFileSync(path.join(UPLOADS_DIR, localFileName), buffer);
+    return { url: `/uploads/${localFileName}`, provider: 'local' };
   };
 
   const mediaFolder = (value: unknown) => (value === 'chat' ? 'chat' : 'moments');
