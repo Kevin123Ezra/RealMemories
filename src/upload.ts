@@ -1,3 +1,5 @@
+import { apiFetch } from './api';
+
 export const DIRECT_UPLOAD_MAX_BYTES = 3 * 1024 * 1024;
 export const CHUNK_UPLOAD_BYTES = 3 * 1024 * 1024;
 export const MAX_MEDIA_UPLOAD_BYTES = 250 * 1024 * 1024;
@@ -10,22 +12,18 @@ const createUploadId = () => {
   return `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 };
 
-const readJson = async (response: Response) => {
-  const text = await response.text();
-  if (!text) return {};
-
-  try {
-    return JSON.parse(text);
-  } catch {
-    throw new Error(text);
-  }
-};
+interface UploadResult {
+  url: string;
+  provider?: string;
+  path?: string;
+  bucket?: string;
+}
 
 export const uploadMediaFile = async (
   file: File,
   folder: string,
   onProgress?: (percent: number) => void,
-): Promise<{ url: string; provider?: string; path?: string; bucket?: string }> => {
+): Promise<UploadResult> => {
   if (file.size > MAX_MEDIA_UPLOAD_BYTES) {
     throw new Error(`File is too large. Maximum upload size is ${Math.round(MAX_MEDIA_UPLOAD_BYTES / (1024 * 1024))}MB.`);
   }
@@ -35,18 +33,9 @@ export const uploadMediaFile = async (
     formData.append('file', file);
     formData.append('folder', folder);
 
-    const response = await fetch('/api/upload', {
-      method: 'POST',
-      body: formData,
-    });
-
-    const payload = await readJson(response);
-    if (!response.ok) {
-      throw new Error(`Upload failed (${response.status}): ${payload.error || 'Unknown error'}`);
-    }
-
+    const result = await apiFetch<UploadResult>('/api/upload', { method: 'POST', body: formData });
     onProgress?.(100);
-    return payload as { url: string; provider?: string; path?: string; bucket?: string };
+    return result;
   }
 
   const uploadId = createUploadId();
@@ -66,22 +55,13 @@ export const uploadMediaFile = async (
     formData.append('mimeType', file.type || 'application/octet-stream');
     formData.append('totalSize', String(file.size));
 
-    const response = await fetch('/api/upload/chunk', {
-      method: 'POST',
-      body: formData,
-    });
-
-    const payload = await readJson(response);
-    if (!response.ok) {
-      throw new Error(`Chunk upload failed (${response.status}): ${payload.error || 'Unknown error'}`);
-    }
+    await apiFetch('/api/upload/chunk', { method: 'POST', body: formData });
 
     onProgress?.(Math.round(((chunkIndex + 1) / totalChunks) * 100));
   }
 
-  const response = await fetch('/api/upload/complete', {
+  return apiFetch<UploadResult>('/api/upload/complete', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       folder,
       uploadId,
@@ -91,11 +71,4 @@ export const uploadMediaFile = async (
       totalSize: file.size,
     }),
   });
-
-  const payload = await readJson(response);
-  if (!response.ok) {
-    throw new Error(`Upload completion failed (${response.status}): ${payload.error || 'Unknown error'}`);
-  }
-
-  return payload as { url: string; provider?: string; path?: string; bucket?: string };
-};
+};

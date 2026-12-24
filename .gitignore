@@ -10,6 +10,7 @@ coverage/
 # Runtime data — generated at runtime, not source code
 moments.json
 chat-messages.json
+users.json
 
 # Uploaded media files — use Vercel Blob in production
 uploads/*
@@ -17,3 +18,7 @@ uploads/*
 
 # TypeScript build cache
 *.tsbuildinfo
+project_handoff.md
+
+# Videos are far too large for git
+*.mp4

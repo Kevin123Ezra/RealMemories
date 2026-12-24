@@ -1,16 +1,31 @@
-import fs from 'fs';
 import path from 'path';
 import { Readable } from 'stream';
 import multer from 'multer';
-import { get, head, put } from '@vercel/blob';
+import { BlobNotFoundError, BlobPreconditionFailedError, get, head, put } from '@vercel/blob';
 import { handleUpload } from '@vercel/blob/client';
 import { createClient } from '@supabase/supabase-js';
+import 'dotenv/config';
+import { S3Client, PutObjectCommand, GetObjectCommand, HeadObjectCommand, ListObjectsV2Command, DeleteObjectsCommand } from '@aws-sdk/client-s3';
+import { login as authLogin, userFromAuthHeader, register as authRegister, defaultUsers, type StoredUser } from '../auth.js';
+import { isMediaPathname, isValidMoment } from '../src/validation.js';
+import {
+  MAX_CHUNKS,
+  applyLike,
+  createChatMessage,
+  createMoment,
+  deleteChatMessage,
+  deleteMomentError,
+  editChatMessage,
+  isMediaType,
+  isValidUploadId,
+  markSeen,
+} from '../rules.js';
 
 const upload = multer({ storage: multer.memoryStorage() });
 
 const DATA_MOMENTS = 'data/moments.json';
 const DATA_CHAT = 'data/chat-messages.json';
-const UPLOADS_DIR = path.join(process.cwd(), 'uploads');
+const DATA_USERS = 'data/users.json';
 const BLOB_ACCESS = process.env.BLOB_ACCESS === 'private' ? 'private' : 'public';
 const DIRECT_UPLOAD_MAX_BYTES = 3 * 1024 * 1024;
 const MAX_MEDIA_UPLOAD_BYTES = 250 * 1024 * 1024;
@@ -19,6 +34,21 @@ const SUPABASE_SERVICE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || process.en
 const SUPABASE_BUCKET = process.env.SUPABASE_STORAGE_BUCKET || 'media';
 const SUPABASE_STORAGE_QUOTA_BYTES = Number(process.env.SUPABASE_STORAGE_QUOTA_BYTES || 1024 * 1024 * 1024);
 const HAS_SUPABASE_STORAGE = !!SUPABASE_URL && !!SUPABASE_SERVICE_KEY;
+
+const R2_ENDPOINT = (process.env.R2_ENDPOINT || '').replace(/\/$/, '');
+const R2_ACCESS_KEY_ID = process.env.R2_ACCESS_KEY_ID || '';
+const R2_SECRET_ACCESS_KEY = process.env.R2_SECRET_ACCESS_KEY || '';
+const R2_BUCKET = process.env.R2_BUCKET_NAME || '';
+const R2_PUBLIC_URL = (process.env.R2_PUBLIC_URL || '').replace(/\/$/, '');
+const hasR2 = Boolean(R2_ENDPOINT && R2_ACCESS_KEY_ID && R2_SECRET_ACCESS_KEY && R2_BUCKET);
+const r2Client = hasR2
+  ? new S3Client({
+      region: 'auto',
+      endpoint: R2_ENDPOINT,
+      credentials: { accessKeyId: R2_ACCESS_KEY_ID, secretAccessKey: R2_SECRET_ACCESS_KEY },
+    })
+  : null;
+const R2_STORAGE_QUOTA_BYTES = Number(process.env.R2_STORAGE_QUOTA_BYTES || 10 * 1024 * 1024 * 1024);
 const supabase = HAS_SUPABASE_STORAGE
   ? createClient(SUPABASE_URL, SUPABASE_SERVICE_KEY, {
       auth: { persistSession: false, autoRefreshToken: false },
@@ -54,61 +84,72 @@ const streamToString = async (streamInput: any): Promise<string> => {
   return Buffer.concat(chunks).toString('utf-8');
 };
 
-const readBlobJsonArray = async (pathname: string): Promise<any[]> => {
-  try {
-    const result = await get(pathname, {
-      access: BLOB_ACCESS,
-      token: process.env.BLOB_READ_WRITE_TOKEN,
-    });
-
-    if (!result || result.statusCode !== 200 || !result.stream) return [];
-
-    const raw = (await streamToString(result.stream)).trim();
-    if (!raw) return [];
-
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
-};
-
-const writeBlobJsonArray = async (pathname: string, value: any[]) => {
-  const payload = JSON.stringify(value, null, 2);
-  await put(pathname, payload, {
+/** Returns [] only when the file does not exist yet. Any other failure throws, so callers never overwrite data they could not read. */
+const readBlobJsonArray = async (pathname: string, { useCache = false } = {}): Promise<any[]> => {
+  const result = await get(pathname, {
     access: BLOB_ACCESS,
     token: process.env.BLOB_READ_WRITE_TOKEN,
-    contentType: 'application/json',
-    allowOverwrite: true,
-    addRandomSuffix: false,
+    useCache,
   });
+
+  if (!result) return [];
+  if (result.statusCode !== 200 || !result.stream) {
+    throw new Error(`Could not read ${pathname}.`);
+  }
+
+  const raw = (await streamToString(result.stream)).trim();
+  if (!raw) return [];
+
+  const parsed = JSON.parse(raw);
+  if (!Array.isArray(parsed)) throw new Error(`${pathname} does not contain a list.`);
+  return parsed;
 };
 
-const appendBlobJsonItem = async (pathname: string, item: any) => {
-  const data = await readBlobJsonArray(pathname);
-  data.push(item);
-  await writeBlobJsonArray(pathname, data);
+const currentEtag = async (pathname: string): Promise<string | undefined> => {
+  try {
+    return (await head(pathname, { token: process.env.BLOB_READ_WRITE_TOKEN })).etag;
+  } catch (error) {
+    if (error instanceof BlobNotFoundError) return undefined;
+    throw error;
+  }
 };
 
-const markChatSeen = async (userName: string, lastSeenMessageId: string) => {
-  const arr = await readBlobJsonArray(DATA_CHAT);
-  const idx = arr.findIndex((m: any) => m.id === lastSeenMessageId);
-  if (idx < 0) return;
+const MAX_WRITE_ATTEMPTS = 5;
 
-  let changed = false;
-  for (let i = 0; i <= idx; i += 1) {
-    const message = arr[i];
-    if (!message || message.userName === userName) continue;
-    const seenBy = Array.isArray(message.seenBy) ? message.seenBy : [];
-    if (!seenBy.includes(userName)) {
-      message.seenBy = [...seenBy, userName];
-      changed = true;
+/**
+ * Read, change and write a JSON list. If someone else saved in between, start again from
+ * their version instead of overwriting it. Return null from `change` to skip the write.
+ */
+const updateBlobJsonArray = async (pathname: string, change: (items: any[]) => any[] | null) => {
+  for (let attempt = 1; ; attempt += 1) {
+    // The etag is read first: if the file changes before the read, the write is rejected and retried.
+    const etag = BLOB_ACCESS === 'private' ? await currentEtag(pathname) : undefined;
+    const next = change(await readBlobJsonArray(pathname));
+    if (!next) return;
+
+    try {
+      await put(pathname, JSON.stringify(next, null, 2), {
+        access: BLOB_ACCESS,
+        token: process.env.BLOB_READ_WRITE_TOKEN,
+        contentType: 'application/json',
+        allowOverwrite: true,
+        addRandomSuffix: false,
+        ...(etag ? { ifMatch: etag } : {}),
+      });
+      return;
+    } catch (error) {
+      if (!(error instanceof BlobPreconditionFailedError) || attempt >= MAX_WRITE_ATTEMPTS) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 50 * attempt + Math.random() * 100));
     }
   }
+};
 
-  if (changed) {
-    await writeBlobJsonArray(DATA_CHAT, arr);
-  }
+const readUsers = async (): Promise<StoredUser[]> => {
+  const data = await readBlobJsonArray(DATA_USERS);
+  if (data.length > 0) return data as StoredUser[];
+  const seeded = defaultUsers();
+  await updateBlobJsonArray(DATA_USERS, (users) => (users.length > 0 ? null : seeded));
+  return seeded;
 };
 
 const runUpload = (req: any, res: any) =>
@@ -155,8 +196,8 @@ const toBlobPathname = (value: string) => {
 };
 
 const sanitizeFolder = (value: unknown, fallback = 'moments') => {
-  const requestedFolder = String(value || fallback).replace(/[^a-zA-Z0-9/_-]/g, '');
-  return requestedFolder ? requestedFolder.replace(/^\/+|\/+$/g, '') : fallback;
+  const requestedFolder = String(value || fallback).replace(/[^a-zA-Z0-9/_-]/g, '').replace(/^\/+|\/+$/g, '');
+  return requestedFolder && isMediaPathname(`${requestedFolder}/`) ? requestedFolder : fallback;
 };
 
 const buildMediaObjectPath = (folder: string, originalName: string) => {
@@ -267,24 +308,83 @@ const uploadToSupabase = async (objectPath: string, fileBuffer: Buffer, contentT
   };
 };
 
+const uploadToR2 = async (objectPath: string, fileBuffer: Buffer, contentType: string) => {
+  if (!r2Client) throw new Error('R2 is not configured.');
+  await r2Client.send(new PutObjectCommand({
+    Bucket: R2_BUCKET,
+    Key: objectPath,
+    Body: fileBuffer,
+    ContentType: contentType || 'application/octet-stream',
+  }));
+
+  const url = R2_PUBLIC_URL
+    ? `${R2_PUBLIC_URL}/${objectPath}`
+    : `/api/r2?pathname=${encodeURIComponent(objectPath)}`;
+
+  return { url, provider: 'r2', path: objectPath, bucket: R2_BUCKET };
+};
+
+const getR2UsageBytes = async () => {
+  if (!r2Client) throw new Error('R2 is not configured.');
+  let usageBytes = 0;
+  let continuationToken: string | undefined;
+  do {
+    const res: any = await r2Client.send(new ListObjectsV2Command({ Bucket: R2_BUCKET, ContinuationToken: continuationToken }));
+    for (const obj of res.Contents || []) {
+      const size = Number(obj.Size);
+      if (Number.isFinite(size)) usageBytes += size;
+    }
+    continuationToken = res.IsTruncated ? res.NextContinuationToken : undefined;
+  } while (continuationToken);
+  return usageBytes;
+};
+
 export default async function handler(req: any, res: any) {
   const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
   const pathname = url.pathname.replace(/\/+$/, '');
   const method = (req.method || 'GET').toUpperCase();
 
-  if (!fs.existsSync(UPLOADS_DIR)) {
-    fs.mkdirSync(UPLOADS_DIR, { recursive: true });
-  }
-
   try {
+    const authUser = userFromAuthHeader(req.headers?.authorization);
+    // Browsers cannot send a token from <img> and <video>, so the media proxies stay open.
+    // Client-upload checks the token itself because Vercel also calls it without one.
+    const isPublicRoute = pathname.startsWith('/api/auth/')
+      || ['/api/blob', '/api/r2', '/api/client-upload'].includes(pathname);
+    if (!authUser && !isPublicRoute) return json(res, 401, { error: 'Not authenticated.' });
+
+    if (method === 'POST' && pathname === '/api/auth/login') {
+      const body = await parseBody(req);
+      const users = await readUsers();
+      const result = authLogin(users, String(body?.username || ''), String(body?.password || ''));
+      if (!result) return json(res, 401, { error: 'Invalid username or password.' });
+      return json(res, 200, { token: result.token, user: result.user });
+    }
+
+    if (method === 'POST' && pathname === '/api/auth/register') {
+      const body = await parseBody(req);
+      await readUsers(); // Creates the default accounts on first use.
+      let result: ReturnType<typeof authRegister> | undefined;
+      await updateBlobJsonArray(DATA_USERS, (users) => {
+        result = authRegister(users, String(body?.username || ''), String(body?.password || ''));
+        return result.ok ? result.users : null;
+      });
+      if (!result?.ok) return json(res, 400, { error: (result as any)?.error || 'Could not create the account.' });
+      return json(res, 200, { token: result.token, user: result.user });
+    }
+
+    if (method === 'GET' && pathname === '/api/auth/me') {
+      if (!authUser) return json(res, 401, { error: 'Not authenticated.' });
+      return json(res, 200, { user: authUser });
+    }
+
     if (method === 'GET' && pathname === '/api/moments') {
-      return json(res, 200, await readBlobJsonArray(DATA_MOMENTS));
+      return json(res, 200, await readBlobJsonArray(DATA_MOMENTS, { useCache: true }));
     }
 
     if (method === 'POST' && pathname === '/api/moments') {
-      const newMoment = await parseBody(req);
-      const moments = await readBlobJsonArray(DATA_MOMENTS);
-      await writeBlobJsonArray(DATA_MOMENTS, [newMoment, ...moments]);
+      const newMoment = createMoment(await parseBody(req), authUser!);
+      if (!isValidMoment(newMoment)) return json(res, 400, { error: 'Invalid moment.' });
+      await updateBlobJsonArray(DATA_MOMENTS, (moments) => [newMoment, ...moments]);
       return json(res, 200, { success: true });
     }
 
@@ -294,10 +394,14 @@ export default async function handler(req: any, res: any) {
         token: process.env.BLOB_READ_WRITE_TOKEN,
         request: req,
         body,
-        onBeforeGenerateToken: async () => ({
-          allowedContentTypes: ['video/*', 'image/*'],
-          maximumSizeInBytes: 1024 * 1024 * 1024,
-        }),
+        onBeforeGenerateToken: async (uploadPath) => {
+          if (!authUser) throw new Error('Not authenticated.');
+          if (!isMediaPathname(uploadPath)) throw new Error('Invalid upload path.');
+          return {
+            allowedContentTypes: ['video/*', 'image/*'],
+            maximumSizeInBytes: 1024 * 1024 * 1024,
+          };
+        },
         onUploadCompleted: async () => {
           // Upload completion webhook is optional for this app.
         },
@@ -309,6 +413,7 @@ export default async function handler(req: any, res: any) {
     if (method === 'POST' && pathname === '/api/upload') {
       await runUpload(req, res);
       if (!req.file) return json(res, 400, { error: 'No file uploaded' });
+      if (!isMediaType(req.file.mimetype)) return json(res, 400, { error: 'Only images and videos can be uploaded.' });
 
       if (req.file.size > DIRECT_UPLOAD_MAX_BYTES) {
         return json(res, 413, {
@@ -317,6 +422,15 @@ export default async function handler(req: any, res: any) {
       }
 
       const folder = sanitizeFolder(req.body?.folder, 'moments');
+
+      if (hasR2) {
+        const objectPath = buildMediaObjectPath(folder, req.file.originalname);
+        return json(res, 200, await uploadToR2(
+          objectPath,
+          req.file.buffer,
+          req.file.mimetype || 'application/octet-stream',
+        ));
+      }
 
       if (supabase) {
         const objectPath = buildMediaObjectPath(folder, req.file.originalname);
@@ -342,8 +456,8 @@ export default async function handler(req: any, res: any) {
     }
 
     if (method === 'POST' && pathname === '/api/upload/chunk') {
-      if (!supabase) {
-        return json(res, 400, { error: 'Chunked uploads require Supabase Storage configuration.' });
+      if (!supabase && !hasR2) {
+        return json(res, 400, { error: 'Chunked uploads require Supabase or R2 Storage configuration.' });
       }
 
       await runUpload(req, res);
@@ -354,7 +468,7 @@ export default async function handler(req: any, res: any) {
       const totalChunks = Number(req.body?.totalChunks);
       const totalSize = Number(req.body?.totalSize);
 
-      if (!uploadId || Number.isNaN(chunkIndex) || Number.isNaN(totalChunks) || chunkIndex < 0 || totalChunks <= 0) {
+      if (!isValidUploadId(uploadId) || !Number.isInteger(chunkIndex) || !Number.isInteger(totalChunks) || chunkIndex < 0 || totalChunks > MAX_CHUNKS || chunkIndex >= totalChunks) {
         return json(res, 400, { error: 'Invalid chunk upload metadata.' });
       }
 
@@ -366,26 +480,28 @@ export default async function handler(req: any, res: any) {
         return json(res, 413, { error: `Chunk size exceeds ${Math.round(DIRECT_UPLOAD_MAX_BYTES / (1024 * 1024))}MB.` });
       }
 
-      await ensureSupabaseBucket();
-
       const chunkPath = chunkObjectPath(uploadId, chunkIndex);
-      const uploadResult = await supabase.storage
-        .from(SUPABASE_BUCKET)
-        .upload(chunkPath, req.file.buffer, {
-          contentType: 'application/octet-stream',
-          upsert: true,
-        });
-
-      if (uploadResult.error) {
-        throw new Error(`Chunk upload failed: ${uploadResult.error.message}`);
+      if (hasR2) {
+        await r2Client!.send(new PutObjectCommand({ Bucket: R2_BUCKET, Key: chunkPath, Body: req.file.buffer, ContentType: 'application/octet-stream' }));
+      } else {
+        await ensureSupabaseBucket();
+        const uploadResult = await supabase!.storage
+          .from(SUPABASE_BUCKET)
+          .upload(chunkPath, req.file.buffer, {
+            contentType: 'application/octet-stream',
+            upsert: true,
+          });
+        if (uploadResult.error) {
+          throw new Error(`Chunk upload failed: ${uploadResult.error.message}`);
+        }
       }
 
       return json(res, 200, { success: true, chunkIndex, totalChunks });
     }
 
     if (method === 'POST' && pathname === '/api/upload/complete') {
-      if (!supabase) {
-        return json(res, 400, { error: 'Chunked uploads require Supabase Storage configuration.' });
+      if (!supabase && !hasR2) {
+        return json(res, 400, { error: 'Chunked uploads require Supabase or R2 Storage configuration.' });
       }
 
       const body = await parseBody(req);
@@ -396,9 +512,10 @@ export default async function handler(req: any, res: any) {
       const originalName = String(body?.originalName || 'upload.bin');
       const mimeType = String(body?.mimeType || 'application/octet-stream');
 
-      if (!uploadId || Number.isNaN(totalChunks) || totalChunks <= 0) {
+      if (!isValidUploadId(uploadId) || !Number.isInteger(totalChunks) || totalChunks <= 0 || totalChunks > MAX_CHUNKS) {
         return json(res, 400, { error: 'Invalid upload completion payload.' });
       }
+      if (!isMediaType(mimeType)) return json(res, 400, { error: 'Only images and videos can be uploaded.' });
 
       if (!Number.isNaN(totalSize) && totalSize > MAX_MEDIA_UPLOAD_BYTES) {
         return json(res, 413, { error: `Maximum upload size is ${Math.round(MAX_MEDIA_UPLOAD_BYTES / (1024 * 1024))}MB.` });
@@ -410,25 +527,51 @@ export default async function handler(req: any, res: any) {
         const chunkPath = chunkObjectPath(uploadId, chunkIndex);
         chunkPaths.push(chunkPath);
 
-        const { data, error } = await supabase.storage.from(SUPABASE_BUCKET).download(chunkPath);
-        if (error || !data) {
-          return json(res, 400, { error: `Missing chunk ${chunkIndex + 1} of ${totalChunks}.` });
+        if (hasR2) {
+          const obj = await r2Client!.send(new GetObjectCommand({ Bucket: R2_BUCKET, Key: chunkPath }));
+          const body = obj.Body as any;
+          const arr = await (body?.transformToByteArray ? body.transformToByteArray() : body.arrayBuffer());
+          chunks.push(Buffer.from(arr));
+        } else {
+          const { data, error } = await supabase!.storage.from(SUPABASE_BUCKET).download(chunkPath);
+          if (error || !data) {
+            return json(res, 400, { error: `Missing chunk ${chunkIndex + 1} of ${totalChunks}.` });
+          }
+          chunks.push(Buffer.from(await data.arrayBuffer()));
         }
-
-        chunks.push(Buffer.from(await data.arrayBuffer()));
       }
 
       const finalBuffer = Buffer.concat(chunks);
       const objectPath = buildMediaObjectPath(folder, originalName);
-      const result = await uploadToSupabase(objectPath, finalBuffer, mimeType);
-      await supabase.storage.from(SUPABASE_BUCKET).remove(chunkPaths);
+      const result = hasR2
+        ? await uploadToR2(objectPath, finalBuffer, mimeType)
+        : await uploadToSupabase(objectPath, finalBuffer, mimeType);
+      if (hasR2) {
+        await r2Client!.send(new DeleteObjectsCommand({ Bucket: R2_BUCKET, Delete: { Objects: chunkPaths.map((Key) => ({ Key })) } }));
+      } else {
+        await supabase!.storage.from(SUPABASE_BUCKET).remove(chunkPaths);
+      }
 
       return json(res, 200, result);
     }
 
     if (method === 'GET' && pathname === '/api/storage/usage') {
+      if (hasR2) {
+        const usedBytes = await getR2UsageBytes();
+        const quotaBytes = Number.isFinite(R2_STORAGE_QUOTA_BYTES)
+          ? Math.max(usedBytes, R2_STORAGE_QUOTA_BYTES)
+          : usedBytes;
+        return json(res, 200, {
+          provider: 'r2',
+          bucket: R2_BUCKET,
+          usedBytes,
+          quotaBytes,
+          remainingBytes: Math.max(0, quotaBytes - usedBytes),
+        });
+      }
+
       if (!supabase) {
-        return json(res, 400, { error: 'Supabase Storage is not configured.' });
+        return json(res, 400, { error: 'Storage is not configured.' });
       }
 
       const usedBytes = await getBucketUsageBytes();
@@ -446,116 +589,73 @@ export default async function handler(req: any, res: any) {
     }
 
     if (method === 'GET' && pathname === '/api/chat/messages') {
-      return json(res, 200, await readBlobJsonArray(DATA_CHAT));
+      // The app polls this. Uncached reads would use up the free Vercel Blob allowance within hours.
+      return json(res, 200, await readBlobJsonArray(DATA_CHAT, { useCache: true }));
     }
 
     if (method === 'POST' && pathname === '/api/chat/messages') {
-      const message = await parseBody(req);
-      const enriched = {
-        ...message,
-        seenBy: Array.isArray(message.seenBy)
-          ? message.seenBy
-          : (message.userName ? [message.userName] : []),
-      };
-      await appendBlobJsonItem(DATA_CHAT, enriched);
+      const message = createChatMessage(await parseBody(req), authUser!);
+      if (!message.id) return json(res, 400, { error: 'A message needs an id.' });
+      await updateBlobJsonArray(DATA_CHAT, (messages) => [...messages, message]);
       return json(res, 200, { success: true });
     }
 
     if (method === 'POST' && pathname === '/api/chat/seen') {
       const body = await parseBody(req);
-      if (body?.userName && body?.lastSeenMessageId) {
-        await markChatSeen(body.userName, body.lastSeenMessageId);
-      }
-      return json(res, 200, { success: true });
+      let found = false;
+      await updateBlobJsonArray(DATA_CHAT, (messages) => {
+        const result = markSeen(messages, authUser!.name, String(body?.lastSeenMessageId || ''));
+        found = result.found;
+        return result.changed ? messages : null;
+      });
+      return json(res, 200, { success: true, found });
     }
 
     const chatMessageMatch = pathname.match(/^\/api\/chat\/messages\/([^/]+)$/);
     if ((method === 'PUT' || method === 'DELETE') && chatMessageMatch) {
       const messageId = decodeURIComponent(chatMessageMatch[1]);
-      const requestingUser = String(req.headers['x-user-name'] || '').toLowerCase().trim();
-      const messages = await readBlobJsonArray(DATA_CHAT);
-      const index = messages.findIndex((m: any) => m.id === messageId);
-
-      if (index < 0) {
-        return json(res, 404, { error: 'Message not found.' });
-      }
-
-      const ownerName = String(messages[index]?.userName || '').toLowerCase().trim();
-      if (!requestingUser || requestingUser !== ownerName) {
-        return json(res, 403, { error: 'You can only modify your own messages.' });
-      }
-
-      if (method === 'PUT') {
-        const body = await parseBody(req);
-        const nextText = String(body?.text || '').trim();
-        if (!nextText) {
-          return json(res, 400, { error: 'Message text cannot be empty.' });
-        }
-
-        messages[index] = {
-          ...messages[index],
-          text: nextText,
-          editedAt: new Date().toISOString(),
-        };
-      }
-
-      if (method === 'DELETE') {
-        messages[index] = {
-          ...messages[index],
-          type: 'text',
-          text: 'Message deleted',
-          mediaUrl: undefined,
-          deletedAt: new Date().toISOString(),
-          editedAt: undefined,
-        };
-      }
-
-      await writeBlobJsonArray(DATA_CHAT, messages);
-      return json(res, 200, { success: true, message: messages[index] });
+      const body = method === 'PUT' ? await parseBody(req) : null;
+      let result: ReturnType<typeof editChatMessage> | undefined;
+      await updateBlobJsonArray(DATA_CHAT, (messages) => {
+        const index = messages.findIndex((m: any) => m.id === messageId);
+        result = method === 'PUT'
+          ? editChatMessage(messages[index], authUser!.name, body?.text)
+          : deleteChatMessage(messages[index], authUser!.name);
+        if (result.error) return null;
+        messages[index] = result.message;
+        return messages;
+      });
+      if (!result?.message) return json(res, result?.status || 500, { error: result?.error || 'Could not change the message.' });
+      return json(res, 200, { success: true, message: result.message });
     }
 
     const likeMatch = pathname.match(/^\/api\/moments\/([^/]+)\/like$/);
     if (method === 'POST' && likeMatch) {
       const id = decodeURIComponent(likeMatch[1]);
-      const body = await parseBody(req);
-      const liked = !!body?.liked;
-
-      const moments = await readBlobJsonArray(DATA_MOMENTS);
-      const updated = moments.map((m: any) => {
-        if (m.id !== id) return m;
-        return {
-          ...m,
-          likes: liked ? (m.likes || 0) + 1 : Math.max(0, (m.likes || 0) - 1),
-          isLiked: liked,
-        };
+      const liked = !!(await parseBody(req))?.liked;
+      let updated: any;
+      await updateBlobJsonArray(DATA_MOMENTS, (moments) => {
+        const index = moments.findIndex((m: any) => m.id === id);
+        if (index < 0) return null;
+        updated = applyLike(moments[index], authUser!.name, liked);
+        moments[index] = updated;
+        return moments;
       });
-
-      await writeBlobJsonArray(DATA_MOMENTS, updated);
-      return json(res, 200, { success: true });
+      if (!updated) return json(res, 404, { error: 'Moment not found' });
+      return json(res, 200, { success: true, likes: updated.likes, likedBy: updated.likedBy });
     }
 
     const deleteMatch = pathname.match(/^\/api\/moments\/([^/]+)$/);
     if (method === 'DELETE' && deleteMatch) {
       const id = decodeURIComponent(deleteMatch[1]);
-      const requestingUser = String(req.headers['x-user-name'] || '').toLowerCase().trim();
-
-      const moments = await readBlobJsonArray(DATA_MOMENTS);
-      const target = moments.find((m: any) => m.id === id);
-      if (!target) return json(res, 404, { error: 'Moment not found' });
-
-      const ownerName = String(target.user?.name || '').toLowerCase().trim();
-      if (!requestingUser || requestingUser !== ownerName) {
-        return json(res, 403, { error: 'You can only delete your own moments.' });
-      }
-
-      const maxDeleteAgeMs = 3 * 24 * 60 * 60 * 1000;
-      const uploadedAtMs = target.uploadedAt ? new Date(target.uploadedAt).getTime() : Number.NaN;
-      if (target.uploadedAt && !Number.isNaN(uploadedAtMs) && Date.now() - uploadedAtMs > maxDeleteAgeMs) {
-        return json(res, 403, { error: 'Moments older than 3 days cannot be deleted.' });
-      }
-
-      const filtered = moments.filter((m: any) => m.id !== id);
-      await writeBlobJsonArray(DATA_MOMENTS, filtered);
+      let failure: { status: number; error: string } | null = null;
+      await updateBlobJsonArray(DATA_MOMENTS, (moments) => {
+        const target = moments.find((m: any) => m.id === id);
+        const error = target ? deleteMomentError(target, authUser!.name) : 'Moment not found';
+        failure = error ? { status: target ? 403 : 404, error } : null;
+        return failure ? null : moments.filter((m: any) => m.id !== id);
+      });
+      if (failure) return json(res, (failure as any).status, { error: (failure as any).error });
       return json(res, 200, { success: true });
     }
 
@@ -575,13 +675,16 @@ export default async function handler(req: any, res: any) {
       }
 
       const blobPathname = pathnameQuery || toBlobPathname(urlQuery);
-      if (!blobPathname) return json(res, 400, { error: 'Invalid blob pathname.' });
+      if (!isMediaPathname(blobPathname)) return json(res, 400, { error: 'Invalid blob pathname.' });
 
       // Use head() for metadata, then fetch the private blob URL directly
       // with the Authorization header that the SDK would use internally.
       // This approach supports Range/206 natively unlike the SDK's get().
       const metadata = await head(blobPathname, {
         token: process.env.BLOB_READ_WRITE_TOKEN,
+      }).catch((error) => {
+        if (error instanceof BlobNotFoundError) return null;
+        throw error;
       });
 
       if (!metadata) {
@@ -660,11 +763,80 @@ export default async function handler(req: any, res: any) {
       return;
     }
 
+    if ((method === 'GET' || method === 'HEAD') && pathname === '/api/r2') {
+      if (!r2Client) return json(res, 400, { error: 'R2 is not configured.' });
+
+      const objectKey = url.searchParams.get('pathname') || url.searchParams.get('key') || url.searchParams.get('path') || '';
+      if (!objectKey) return json(res, 400, { error: 'Missing pathname query.' });
+      if (!isMediaPathname(objectKey)) {
+        return json(res, 400, { error: 'Invalid object key.' });
+      }
+
+      if (method === 'HEAD') {
+        try {
+          const meta = await r2Client.send(new HeadObjectCommand({ Bucket: R2_BUCKET, Key: objectKey }));
+          res.statusCode = 200;
+          res.setHeader('Content-Type', meta.ContentType || 'application/octet-stream');
+          if (meta.ContentLength != null) res.setHeader('Content-Length', String(meta.ContentLength));
+          res.setHeader('Accept-Ranges', 'bytes');
+          res.setHeader('X-Content-Type-Options', 'nosniff');
+          res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          if (meta.ETag) res.setHeader('ETag', meta.ETag);
+          if (meta.LastModified) res.setHeader('Last-Modified', new Date(meta.LastModified).toUTCString());
+          return res.end();
+        } catch (error: any) {
+          if (error?.name === 'NotFound' || error?.name === 'NoSuchKey' || error?.$metadata?.httpStatusCode === 404) {
+            res.statusCode = 404;
+            return res.end('Not found');
+          }
+          throw error;
+        }
+      }
+
+      const rangeHeader = typeof req.headers?.range === 'string' ? req.headers.range : undefined;
+      let object: any;
+      try {
+        object = await r2Client.send(new GetObjectCommand({
+          Bucket: R2_BUCKET,
+          Key: objectKey,
+          Range: rangeHeader,
+        }));
+      } catch (error: any) {
+        if (error?.name === 'NotFound' || error?.name === 'NoSuchKey' || error?.$metadata?.httpStatusCode === 404) {
+          res.statusCode = 404;
+          return res.end('Not found');
+        }
+        throw error;
+      }
+
+      const status = object?.$metadata?.httpStatusCode || (rangeHeader ? 206 : 200);
+      res.statusCode = status;
+      res.setHeader('Content-Type', object.ContentType || 'application/octet-stream');
+      if (object.ContentLength != null) res.setHeader('Content-Length', String(object.ContentLength));
+      if (object.ContentRange) res.setHeader('Content-Range', object.ContentRange);
+      res.setHeader('Accept-Ranges', object.AcceptRanges || 'bytes');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      if (object.ETag) res.setHeader('ETag', object.ETag);
+      if (object.LastModified) res.setHeader('Last-Modified', new Date(object.LastModified).toUTCString());
+
+      if (status === 304) return res.end();
+      if (!object.Body) return res.end();
+
+      const body = object.Body;
+      if (typeof body?.pipe === 'function') {
+        body.pipe(res);
+      } else {
+        Readable.fromWeb(body as any).pipe(res);
+      }
+      return;
+    }
+
     return json(res, 404, { error: 'Not Found' });
   } catch (error) {
     console.error('API route error:', error);
     const message = error instanceof Error ? error.message : 'Internal Server Error';
-    if (pathname.startsWith('/api/upload')) {
+    if (pathname.startsWith('/api/upload') || /^(AUTH_SECRET|SEED_PASSWORD)/.test(message)) {
       return json(res, 500, { error: message });
     }
     return json(res, 500, { error: 'Internal Server Error' });

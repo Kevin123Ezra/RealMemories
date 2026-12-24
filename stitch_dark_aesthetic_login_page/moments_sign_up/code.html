@@ -1,0 +1,294 @@
+<!DOCTYPE html><html lang="en"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Moments — Sign Up</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'primary': '#FFFFFF',
+        'on-primary': '#08080A',
+        'primary-container': '#18181B',
+        'on-primary-container': '#E4E4E7',
+        'secondary': '#A1A1AA',
+        'on-secondary': '#08080A',
+        'secondary-container': '#1E1E22',
+        'on-secondary-container': '#D4D4D8',
+        'surface': '#08080A',
+        'surface-container-lowest': '#050506',
+        'surface-container-low': '#0E0E10',
+        'surface-container': '#141416',
+        'surface-container-high': '#1C1C1F',
+        'on-surface': '#F4F4F5',
+        'on-surface-variant': '#A1A1AA',
+        'outline': '#71717A',
+        'outline-variant': '#27272A',
+        'error': '#FFB4AB',
+        'on-error': '#690005',
+        'error-container': '#410002',
+        'on-error-container': '#FFDAD6',
+        'success': '#A7F3D0',
+        'on-success': '#022C22',
+      },
+      borderRadius: {
+        'none': '0px',
+        'sm': '2px',
+        'DEFAULT': '2px',
+        'md': '4px',
+        'lg': '8px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-md': '16px',
+        'gutter-lg': '24px',
+        'gutter-xl': '32px',
+        'section': '48px',
+        'page-margin': '24px',
+      },
+      fontFamily: {
+        'display': ['"Playfair Display"', 'sans-serif'],
+        'headline': ['"Playfair Display"', 'sans-serif'],
+        'title': ['"Raleway"', 'sans-serif'],
+        'body': ['"Raleway"', 'sans-serif'],
+        'label': ['"Raleway"', 'sans-serif'],
+        'mono': ['"Red Hat Mono"', 'monospace'],
+      },
+      fontSize: {
+        'display-lg': ['48px', { lineHeight: '56px', letterSpacing: '-0.5px', fontWeight: '400' }],
+        'display-lg-mobile': ['32px', { lineHeight: '40px', letterSpacing: '-0.25px', fontWeight: '400' }],
+        'headline-lg': ['36px', { lineHeight: '44px', letterSpacing: '-0.25px', fontWeight: '400' }],
+        'headline-lg-mobile': ['28px', { lineHeight: '36px', letterSpacing: '-0.2px', fontWeight: '400' }],
+        'headline-sm': ['20px', { lineHeight: '28px', letterSpacing: '0.5px', fontWeight: '500' }],
+        'title-md': ['16px', { lineHeight: '24px', letterSpacing: '0.2px', fontWeight: '500' }],
+        'body-md': ['14px', { lineHeight: '22px', letterSpacing: '0.25px', fontWeight: '400' }],
+        'body-sm': ['12px', { lineHeight: '18px', letterSpacing: '0.3px', fontWeight: '400' }],
+        'label-lg': ['13px', { lineHeight: '18px', letterSpacing: '2.5px', fontWeight: '600' }],
+        'label-md': ['11px', { lineHeight: '16px', letterSpacing: '2px', fontWeight: '500' }],
+        'label-sm': ['10px', { lineHeight: '14px', letterSpacing: '1.8px', fontWeight: '500' }],
+        'mono-sm': ['11px', { lineHeight: '16px', letterSpacing: '0.4px', fontWeight: '400' }],
+      },
+      transitionDuration: {
+        'state-change': '150ms',
+        'surface-enter': '280ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'surface-enter': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'surface-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,400;0,500;1,400;1,500&amp;family=Raleway:wght@400;500;600&amp;family=Red+Hat+Mono:wght@400&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>
+    .material-symbols-outlined, .material-symbols-rounded, .material-symbols-sharp, .material-icons {
+      display: inline-block;
+      width: 1em;
+      height: 1em;
+      line-height: 1 !important;
+      box-sizing: content-box;
+      overflow: hidden;
+      white-space: nowrap;
+      direction: ltr;
+      vertical-align: middle;
+    }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body class="bg-surface text-on-surface font-body antialiased selection:bg-primary selection:text-on-primary">
+
+  <div class="min-h-[1024px] bg-surface flex flex-col justify-between px-page-margin py-gutter-xl" data-stitch-vh="min-h-[1024px]===min-h-screen">
+    <!-- Quiet top bar -->
+    <header class="w-full max-w-5xl mx-auto flex items-center justify-between">
+      <span data-design-text-token="mono-sm" class="font-mono text-mono-sm uppercase text-on-surface-variant tracking-widest">
+        Archive · 01
+      </span>
+      <span data-design-text-token="mono-sm" class="font-mono text-mono-sm uppercase text-on-surface-variant">
+        Invite Only
+      </span>
+    </header>
+
+    <!-- Centered Editorial Auth Frame -->
+    <main class="w-full flex items-center justify-center py-section">
+      <section aria-labelledby="moments-brand-title" class="w-full max-w-md bg-surface-container-low border border-outline-variant p-gutter-xl sm:p-section flex flex-col gap-gutter-xl">
+        <!-- Brand Header -->
+        <div class="flex flex-col items-center text-center gap-gutter-sm">
+          <!-- COMPONENT: typography-display -->
+          <h1 id="moments-brand-title" data-component-id="typography-display" data-component-type="typography" data-component-variant="display" data-design-text-token="display-lg" class="font-display italic text-display-lg-mobile sm:text-display-lg text-on-surface">Moments</h1>
+          <!-- COMPONENT: typography-label -->
+          <span data-component-id="typography-label" data-component-type="typography" data-component-variant="label" data-design-text-token="label-md" class="font-label text-label-md uppercase text-on-surface-variant">Request Access</span>
+        </div>
+
+        <div class="w-gutter-xl h-px bg-outline-variant mx-auto" aria-hidden="true"></div>
+
+        <!-- Sign Up Form -->
+        <form id="moments-signup-form" class="flex flex-col gap-gutter-lg" novalidate>
+          <!-- Invitation Code Field -->
+          <!-- COMPONENT: input-field-text -->
+          <label data-component-id="input-field-text" data-component-type="input-field" data-component-variant="text" class="flex flex-col gap-gutter-xs w-full group">
+            <span data-design-text-token="label-sm" class="font-label text-label-sm uppercase text-on-surface-variant group-focus-within:text-on-surface transition-colors duration-state-change ease-state-change">Invitation Code</span>
+            <input id="invite-input" name="inviteCode" type="text" autocomplete="off" placeholder="MOM-2026-01" aria-describedby="invite-error" class="w-full bg-transparent border-0 border-b border-outline-variant px-0 py-gutter-sm font-mono text-body-md text-on-surface placeholder:text-on-surface-variant focus:ring-0 focus:border-primary transition-colors duration-state-change ease-state-change uppercase">
+            <span id="invite-error" role="alert" data-design-text-token="body-sm" class="font-body text-body-sm text-error" hidden>An invitation code is required to join.</span>
+          </label>
+
+          <!-- Username Field -->
+          <!-- COMPONENT: input-field-text -->
+          <label data-component-id="input-field-text" data-component-type="input-field" data-component-variant="text" class="flex flex-col gap-gutter-xs w-full group">
+            <span data-design-text-token="label-sm" class="font-label text-label-sm uppercase text-on-surface-variant group-focus-within:text-on-surface transition-colors duration-state-change ease-state-change">Username</span>
+            <input id="username-input" name="username" type="text" autocomplete="username" placeholder="Choose a username" aria-describedby="username-error" class="w-full bg-transparent border-0 border-b border-outline-variant px-0 py-gutter-sm font-body text-body-md text-on-surface placeholder:text-on-surface-variant focus:ring-0 focus:border-primary transition-colors duration-state-change ease-state-change">
+            <span id="username-error" role="alert" data-design-text-token="body-sm" class="font-body text-body-sm text-error" hidden>Please choose a member username.</span>
+          </label>
+
+          <!-- Email Field -->
+          <!-- COMPONENT: input-field-text -->
+          <label data-component-id="input-field-text" data-component-type="input-field" data-component-variant="email" class="flex flex-col gap-gutter-xs w-full group">
+            <span data-design-text-token="label-sm" class="font-label text-label-sm uppercase text-on-surface-variant group-focus-within:text-on-surface transition-colors duration-state-change ease-state-change">Email</span>
+            <input id="email-input" name="email" type="email" inputmode="email" autocomplete="email" placeholder="Enter email address" aria-describedby="email-error" class="w-full bg-transparent border-0 border-b border-outline-variant px-0 py-gutter-sm font-body text-body-md text-on-surface placeholder:text-on-surface-variant focus:ring-0 focus:border-primary transition-colors duration-state-change ease-state-change">
+            <span id="email-error" role="alert" data-design-text-token="body-sm" class="font-body text-body-sm text-error" hidden>Please enter a valid email address.</span>
+          </label>
+
+          <!-- Password Field -->
+          <!-- COMPONENT: input-field-password -->
+          <div data-component-id="input-field-password" data-component-type="input-field" data-component-variant="password" class="flex flex-col gap-gutter-xs w-full group">
+            <label for="password-input" data-design-text-token="label-sm" class="font-label text-label-sm uppercase text-on-surface-variant group-focus-within:text-on-surface transition-colors duration-state-change ease-state-change">Password</label>
+            <div class="relative flex items-center border-b border-outline-variant group-focus-within:border-primary transition-colors duration-state-change ease-state-change">
+              <input id="password-input" name="password" type="password" autocomplete="new-password" placeholder="Create a password" aria-describedby="password-error" class="w-full bg-transparent border-0 px-0 py-gutter-sm pr-gutter-xl font-body text-body-md text-on-surface placeholder:text-on-surface-variant focus:ring-0">
+              <!-- COMPONENT: button-icon -->
+              <button id="toggle-password-btn" data-component-id="button-icon" data-component-type="button" data-component-variant="icon" type="button" aria-label="Show password" aria-pressed="false" class="absolute right-0 inline-flex items-center justify-center p-gutter-xs text-on-surface-variant hover:text-on-surface focus-visible:outline focus-visible:outline-1 focus-visible:outline-primary rounded-sm transition-colors duration-state-change ease-state-change cursor-pointer">
+                <span id="toggle-password-icon" class="material-symbols-outlined text-title-md" aria-hidden="true">visibility</span>
+              </button>
+            </div>
+            <span id="password-error" role="alert" data-design-text-token="body-sm" class="font-body text-body-sm text-error" hidden>Please create a password (at least 8 characters).</span>
+          </div>
+
+          <!-- Status Banner -->
+          <div id="form-status" role="status" class="border border-outline-variant bg-surface-container px-gutter-md py-gutter-sm text-center" hidden>
+            <span id="form-status-text" data-design-text-token="body-sm" class="font-body text-body-sm text-on-surface"></span>
+          </div>
+
+          <!-- Primary CTA -->
+          <div class="flex flex-col gap-gutter-md pt-gutter-sm">
+            <!-- COMPONENT: button-primary -->
+            <button id="submit-btn" data-component-id="button-primary" data-component-type="button" data-component-variant="primary" type="submit" class="w-full bg-primary text-on-primary px-gutter-xl py-gutter-md rounded-none uppercase font-label hover:bg-on-surface focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:opacity-90 transition-colors duration-state-change ease-state-change cursor-pointer">
+              <span id="submit-btn-label" data-design-text-token="label-lg" class="text-label-lg">Create Account</span>
+            </button>
+
+            <!-- Secondary Action -->
+            <div class="flex items-center justify-center gap-gutter-xs">
+              <span data-design-text-token="body-sm" class="font-body text-body-sm text-on-surface-variant">Already a member?</span>
+              <!-- COMPONENT: button-tertiary -->
+              <a id="signin-link" href="../moments-login/MomentsLogin.html" data-component-id="button-tertiary" data-component-type="button" data-component-variant="tertiary" class="text-on-surface hover:text-primary underline underline-offset-4 focus-visible:outline focus-visible:outline-1 focus-visible:outline-primary px-gutter-xs py-gutter-xs rounded-sm transition-colors duration-state-change ease-state-change cursor-pointer">
+                <span data-design-text-token="body-sm" class="font-body text-body-sm">Sign In</span>
+              </a>
+            </div>
+          </div>
+        </form>
+      </section>
+    </main>
+
+    <!-- Quiet Footer -->
+    <footer class="w-full max-w-5xl mx-auto flex items-center justify-center">
+      <p data-design-text-token="body-sm" class="font-body text-body-sm text-on-surface-variant">
+        Protected private gallery · Encrypted session
+      </p>
+    </footer>
+  </div>
+
+  <script>
+    (function () {
+      var form = document.getElementById('moments-signup-form');
+      var inviteInput = document.getElementById('invite-input');
+      var usernameInput = document.getElementById('username-input');
+      var emailInput = document.getElementById('email-input');
+      var passwordInput = document.getElementById('password-input');
+
+      var inviteError = document.getElementById('invite-error');
+      var usernameError = document.getElementById('username-error');
+      var emailError = document.getElementById('email-error');
+      var passwordError = document.getElementById('password-error');
+
+      var toggleBtn = document.getElementById('toggle-password-btn');
+      var toggleIcon = document.getElementById('toggle-password-icon');
+      var formStatus = document.getElementById('form-status');
+      var formStatusText = document.getElementById('form-status-text');
+      var submitBtnLabel = document.getElementById('submit-btn-label');
+
+      if (toggleBtn && passwordInput && toggleIcon) {
+        toggleBtn.addEventListener('click', function () {
+          var isPassword = passwordInput.type === 'password';
+          passwordInput.type = isPassword ? 'text' : 'password';
+          toggleIcon.textContent = isPassword ? 'visibility_off' : 'visibility';
+          toggleBtn.setAttribute('aria-label', isPassword ? 'Hide password' : 'Show password');
+          toggleBtn.setAttribute('aria-pressed', isPassword ? 'true' : 'false');
+        });
+      }
+
+      function bindClear(inputEl, errorEl) {
+        if (inputEl && errorEl) {
+          inputEl.addEventListener('input', function () {
+            inputEl.removeAttribute('aria-invalid');
+            errorEl.hidden = true;
+          });
+        }
+      }
+
+      bindClear(inviteInput, inviteError);
+      bindClear(usernameInput, usernameError);
+      bindClear(emailInput, emailError);
+      bindClear(passwordInput, passwordError);
+
+      if (form) {
+        form.addEventListener('submit', function (e) {
+          e.preventDefault();
+          var valid = true;
+          formStatus.hidden = true;
+
+          if (!inviteInput.value.trim()) {
+            inviteInput.setAttribute('aria-invalid', 'true');
+            inviteError.hidden = false;
+            valid = false;
+          }
+
+          if (!usernameInput.value.trim()) {
+            usernameInput.setAttribute('aria-invalid', 'true');
+            usernameError.hidden = false;
+            valid = false;
+          }
+
+          var emailVal = emailInput.value.trim();
+          if (!emailVal || emailVal.indexOf('@') === -1) {
+            emailInput.setAttribute('aria-invalid', 'true');
+            emailError.hidden = false;
+            valid = false;
+          }
+
+          if (passwordInput.value.length < 8) {
+            passwordInput.setAttribute('aria-invalid', 'true');
+            passwordError.hidden = false;
+            valid = false;
+          }
+
+          if (!valid) return;
+
+          submitBtnLabel.textContent = 'Creating Space...';
+          formStatusText.textContent = 'Invitation verified. Preparing your private collection for ' + usernameInput.value.trim() + '.';
+          formStatus.hidden = false;
+        });
+      }
+    })();
+  </script>
+
+
+</body></html>

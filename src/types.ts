@@ -14,6 +14,7 @@ export interface Moment {
   description: string;
   likes: number;
   isLiked: boolean;
+  likedBy?: string[];
   tags: string[];
   createdAt: string;
   uploadedAt?: string;

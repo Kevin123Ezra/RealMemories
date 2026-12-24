@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import { MomentCard } from './components/MomentCard';
 import { Chat } from './components/Chat';
 import { LoginPage } from './components/LoginPage';
@@ -6,6 +6,9 @@ import { Search, PlusSquare, X, Upload, MapPin as MapPinIcon, MessageSquare, Log
 import { Moment, User } from './types';
 import { motion, AnimatePresence } from 'motion/react';
 import { MAX_MEDIA_UPLOAD_BYTES, uploadMediaFile } from './upload';
+import { isValidMoment } from './validation';
+import { AUTH_EXPIRED_EVENT, apiFetch } from './api';
+import { createAvatar } from './image';
 
 const PROFILE_OVERRIDES_KEY = 'moments_profile_overrides';
 const SEEN_IDS_KEY = (userName: string) => `moments_seen_ids_${userName.toLowerCase()}`;
@@ -23,7 +26,35 @@ const shuffleArray = <T,>(arr: T[]): T[] => {
   return copy;
 };
 
-const todayString = () => new Date().toISOString().slice(0, 10);
+const fetchMoments = async (): Promise<Moment[]> => {
+  const data = await apiFetch('/api/moments');
+  if (!Array.isArray(data)) throw new Error('Unexpected moments response.');
+
+  const valid = data.filter(isValidMoment) as Moment[];
+  if (valid.length !== data.length) {
+    console.warn(`Skipped ${data.length - valid.length} invalid moment(s).`);
+  }
+  return valid;
+};
+
+// Local calendar day as YYYY-MM-DD. toISOString() would give the UTC day instead.
+const toDateKey = (date: Date) =>
+  `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+const todayString = () => toDateKey(new Date());
+
+interface StorageUsage {
+  provider?: string;
+  usedBytes: number;
+  quotaBytes: number;
+  remainingBytes: number;
+}
+
+const STORAGE_LABELS: Record<string, string> = {
+  r2: 'Cloudflare R2 media usage',
+  supabase: 'Supabase media usage',
+  local: 'Local uploads folder',
+};
+
 const formatBytes = (bytes: number) => {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
   const units = ['B', 'KB', 'MB', 'GB', 'TB'];
@@ -34,6 +65,8 @@ const formatBytes = (bytes: number) => {
 
 export default function App() {
   const [currentUser, setCurrentUser] = useState<User | null>(null);
+  const [isRestoringSession, setIsRestoringSession] = useState(() => !!localStorage.getItem('moments_token'));
+  const [isLoadingMoments, setIsLoadingMoments] = useState(true);
   const [activeVideoIndex, setActiveVideoIndex] = useState(0);
   const [uploadedMoments, setUploadedMoments] = useState<Moment[]>([]);
   const [isUploadModalOpen, setIsUploadModalOpen] = useState(false);
@@ -55,7 +88,8 @@ export default function App() {
   const [gallerySortBy, setGallerySortBy] = useState<'date' | 'location'>('date');
   const [galleryMediaFilter, setGalleryMediaFilter] = useState<'all' | 'video' | 'image'>('all');
   const [slideDirection, setSlideDirection] = useState<1 | -1>(1);
-  const [storageUsage, setStorageUsage] = useState<{ usedBytes: number; quotaBytes: number; remainingBytes: number } | null>(null);
+  const [storageUsage, setStorageUsage] = useState<StorageUsage | null>(null);
+  const [storageError, setStorageError] = useState('');
   const [unreadChatCount, setUnreadChatCount] = useState(0);
   const [feedStatusNotice, setFeedStatusNotice] = useState('');
   const containerRef = useRef<HTMLDivElement>(null);
@@ -65,6 +99,7 @@ export default function App() {
   const navigationLockRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const feedNoticeTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const scrollSessionStartIndexRef = useRef<number | null>(null);
+  const programmaticScrollTargetRef = useRef<number | null>(null);
   const touchStartYRef = useRef<number | null>(null);
   const touchStartIndexRef = useRef<number | null>(null);
   const lastEndRefreshAtRef = useRef(0);
@@ -73,8 +108,24 @@ export default function App() {
   const [feedOrderInitialized, setFeedOrderInitialized] = useState(false);
   const [isFeedScrolling, setIsFeedScrolling] = useState(false);
   const [feedRenderEpoch, setFeedRenderEpoch] = useState(0);
+  const [pendingScroll, setPendingScroll] = useState<{ index: number; behavior: 'auto' | 'smooth' } | null>(null);
+
+  // Scrolls the feed from code. handleScroll ignores the cards passed on the way to the target.
+  const scrollFeedTo = (index: number, behavior: 'auto' | 'smooth') => {
+    const container = containerRef.current;
+    if (!container) return;
+    if (scrollIdleTimeoutRef.current) {
+      clearTimeout(scrollIdleTimeoutRef.current);
+      scrollIdleTimeoutRef.current = null;
+    }
+    scrollSessionStartIndexRef.current = null;
+    const top = index * container.clientHeight;
+    programmaticScrollTargetRef.current = Math.abs(container.scrollTop - top) > 2 ? index : null;
+    container.scrollTo({ top, behavior });
+  };
 
   const getCurrentFeedIndexFromScroll = () => {
+    if (programmaticScrollTargetRef.current !== null) return programmaticScrollTargetRef.current;
     if (!containerRef.current) return activeVideoIndex;
     const viewportHeight = containerRef.current.clientHeight;
     if (viewportHeight <= 0) return activeVideoIndex;
@@ -86,17 +137,12 @@ export default function App() {
   };
 
   const fetchStorageUsage = async () => {
-    const res = await fetch('/api/storage/usage', { cache: 'no-store' });
-    if (!res.ok) {
-      throw new Error('Failed to load storage usage.');
+    try {
+      setStorageUsage(await apiFetch<StorageUsage>('/api/storage/usage'));
+      setStorageError('');
+    } catch (err) {
+      setStorageError(err instanceof Error ? err.message : 'Could not load storage usage.');
     }
-
-    const payload = await res.json() as { usedBytes?: number; quotaBytes?: number; remainingBytes?: number };
-    const usedBytes = Number(payload.usedBytes || 0);
-    const quotaBytes = Number(payload.quotaBytes || 0);
-    const remainingBytes = Number(payload.remainingBytes || Math.max(0, quotaBytes - usedBytes));
-    setStorageUsage({ usedBytes, quotaBytes, remainingBytes });
-    return { usedBytes, quotaBytes, remainingBytes };
   };
 
   const showFeedNotice = (message: string, durationMs = 1800) => {
@@ -116,13 +162,9 @@ export default function App() {
     return [...shuffleArray(unseen), ...shuffleArray(seen)];
   };
 
-  const handleStorageClick = async () => {
+  const handleStorageClick = () => {
     setIsStorageModalOpen(true);
-    try {
-      await fetchStorageUsage();
-    } catch (err) {
-      console.error('Failed to load storage usage:', err);
-    }
+    void fetchStorageUsage();
   };
 
   const handleShareMomentToChat = async (moment: Moment) => {
@@ -138,18 +180,13 @@ export default function App() {
       sharedMomentLocation: moment.location,
       sender: 'user',
       userName: currentUser.name,
-      userAvatar: currentUser.avatar,
       timestamp: new Date().toISOString(),
       seenBy: [currentUser.name],
     };
 
     try {
       setIsChatOpen(true);
-      await fetch('/api/chat/messages', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(sharedMessage),
-      });
+      await apiFetch('/api/chat/messages', { method: 'POST', body: JSON.stringify(sharedMessage) });
       window.dispatchEvent(new CustomEvent('moments-chat-message-sent', { detail: sharedMessage }));
     } catch (err) {
       console.error('Failed to share moment to chat:', err);
@@ -167,22 +204,11 @@ export default function App() {
     setIsUploadModalOpen(false);
     setActiveVideoIndex(0);
 
-    requestAnimationFrame(() => {
-      if (!containerRef.current) return;
-      containerRef.current.scrollTo({
-        top: 0,
-        behavior: 'smooth',
-      });
-    });
+    requestAnimationFrame(() => scrollFeedTo(0, 'smooth'));
   };
 
   const refreshHomeFeed = async (options?: { preserveSeen?: boolean }) => {
-    const res = await fetch('/api/moments', { cache: 'no-store' });
-    if (!res.ok) {
-      throw new Error('Failed to refresh moments.');
-    }
-
-    const latest = await res.json() as Moment[];
+    const latest = await fetchMoments();
     const preserveSeen = options?.preserveSeen ?? false;
     const nextSeenSet = preserveSeen && currentUser
       ? new Set<string>(JSON.parse(localStorage.getItem(SEEN_IDS_KEY(currentUser.name)) || '[]'))
@@ -194,6 +220,7 @@ export default function App() {
     setFeedOrderInitialized(true);
     setActiveVideoIndex(0);
     setFeedRenderEpoch((prev) => prev + 1);
+    return latest;
   };
 
   const handleHomeClick = async () => {
@@ -204,6 +231,7 @@ export default function App() {
       await Promise.all([refreshHomeFeed(), fetchStorageUsage()]);
     } catch (err) {
       console.error('Failed to refresh home feed:', err);
+      showFeedNotice('Could not refresh feed.');
     }
   };
 
@@ -218,10 +246,7 @@ export default function App() {
 
     try {
       await refreshHomeFeed({ preserveSeen: true });
-      requestAnimationFrame(() => {
-        if (!containerRef.current) return;
-        containerRef.current.scrollTo({ top: 0, behavior: 'auto' });
-      });
+      requestAnimationFrame(() => scrollFeedTo(0, 'auto'));
     } catch (err) {
       console.error('Failed to refresh feed at end:', err);
       showFeedNotice('Could not refresh feed.', 1800);
@@ -232,19 +257,12 @@ export default function App() {
     if (!currentUser) return;
 
     try {
-      const res = await fetch('/api/chat/messages', { cache: 'no-store' });
-      if (!res.ok) return;
-      const messages = (await res.json()) as Array<{ id?: string }>;
+      const messages = await apiFetch<Array<{ id?: string; userName?: string }>>('/api/chat/messages');
       const seenId = localStorage.getItem(`moments_last_seen_chat_${currentUser.name.toLowerCase()}`);
 
-      if (!seenId) {
-        setUnreadChatCount(messages.length);
-        return;
-      }
-
+      // With no seen message (index -1) every message from someone else is unread.
       const seenIndex = messages.findIndex((message) => message.id === seenId);
-      const unread = seenIndex >= 0 ? Math.max(0, messages.length - (seenIndex + 1)) : messages.length;
-      setUnreadChatCount(unread);
+      setUnreadChatCount(messages.slice(seenIndex + 1).filter((message) => message.userName !== currentUser.name).length);
     } catch {
       // Best effort badge update.
     }
@@ -280,8 +298,9 @@ export default function App() {
   });
 
   // Feed uses a stable randomized order: unseen first (shuffled), then seen (shuffled).
-  // Falls back to uploadedMoments order until feedOrder is initialized.
-  const feedMoments = (feedOrderInitialized ? feedOrder : uploadedMoments).filter(moment => {
+  // Empty until feedOrder is initialized: scroll snapping follows a card when the list is reordered,
+  // so showing the unshuffled list first would open the feed at a random position.
+  const feedMoments = feedOrder.filter(moment => {
     const matchesSearch = moment.description.toLowerCase().includes(searchQuery.toLowerCase()) ||
                          moment.location.toLowerCase().includes(searchQuery.toLowerCase());
     const matchesFilter = filterType === 'all' || moment.type === filterType;
@@ -306,17 +325,19 @@ export default function App() {
 
   const galleryDateGroups = Object.entries(
     galleryMoments.reduce((acc, moment) => {
-      const dateKey = new Date(moment.createdAt).toISOString().slice(0, 10);
+      const dateKey = toDateKey(new Date(moment.createdAt));
       if (!acc[dateKey]) acc[dateKey] = [];
       acc[dateKey].push(moment);
       return acc;
     }, {} as Record<string, Moment[]>),
   ).sort((a, b) => new Date(b[0]).getTime() - new Date(a[0]).getTime());
 
-  const openMomentInMainPanel = (momentId: string) => {
-    const baseFeed = feedOrderInitialized ? feedOrder : uploadedMoments;
+  const openMomentInMainPanel = (momentId: string, baseFeed = feedOrderInitialized ? feedOrder : uploadedMoments) => {
     const targetIndex = baseFeed.findIndex((moment) => moment.id === momentId);
     if (targetIndex < 0) return;
+
+    // On phones the chat covers the feed.
+    if (window.matchMedia('(max-width: 767px)').matches) setIsChatOpen(false);
 
     setViewMode('feed');
     setFilterType('all');
@@ -324,16 +345,30 @@ export default function App() {
     setIsSearchOpen(false);
     setActiveVideoIndex(targetIndex);
 
-    requestAnimationFrame(() => {
-      if (!containerRef.current) return;
-      containerRef.current.scrollTo({
-        top: targetIndex * containerRef.current.clientHeight,
-        behavior: 'smooth',
-      });
-    });
+    setPendingScroll({ index: targetIndex, behavior: 'smooth' });
   };
 
   const handleScroll = () => {
+    const target = programmaticScrollTargetRef.current;
+    if (target !== null && containerRef.current) {
+      const distance = Math.abs(containerRef.current.scrollTop - target * containerRef.current.clientHeight);
+      if (scrollIdleTimeoutRef.current) {
+        clearTimeout(scrollIdleTimeoutRef.current);
+        scrollIdleTimeoutRef.current = null;
+      }
+      if (distance <= 2) {
+        programmaticScrollTargetRef.current = null;
+        return;
+      }
+      // If scrolling stops short of the target (the user took over), use the card actually shown.
+      scrollIdleTimeoutRef.current = setTimeout(() => {
+        scrollIdleTimeoutRef.current = null;
+        programmaticScrollTargetRef.current = null;
+        setActiveVideoIndex(getCurrentFeedIndexFromScroll());
+      }, FEED_SCROLL_IDLE_MS);
+      return;
+    }
+
     setIsFeedScrolling(true);
     if (scrollSessionStartIndexRef.current === null) {
       scrollSessionStartIndexRef.current = activeVideoIndex;
@@ -360,10 +395,7 @@ export default function App() {
                 }
                 return clampedIndex;
               });
-              containerRef.current.scrollTo({
-                top: clampedIndex * viewportHeight,
-                behavior: 'smooth',
-              });
+              scrollFeedTo(clampedIndex, 'smooth');
             }
           }
         }
@@ -400,10 +432,7 @@ export default function App() {
     setIsFeedScrolling(false);
     scrollSessionStartIndexRef.current = null;
     setActiveVideoIndex(bounded);
-    containerRef.current.scrollTo({
-      top: bounded * containerRef.current.clientHeight,
-      behavior: 'smooth',
-    });
+    scrollFeedTo(bounded, 'smooth');
 
     navigationLockRef.current = setTimeout(() => {
       navigationLockRef.current = null;
@@ -443,6 +472,10 @@ export default function App() {
     }
 
     const direction = deltaY < 0 ? 1 : -1;
+    if (direction > 0 && startIndex >= feedMoments.length - 1) {
+      void refreshFeedAtEnd();
+      return;
+    }
     scrollToFeedIndex(startIndex + direction);
   };
 
@@ -451,34 +484,51 @@ export default function App() {
       const detail = (event as CustomEvent<{ momentId?: string }>).detail;
       const momentId = String(detail?.momentId || '').trim();
       if (!momentId) return;
-      openMomentInMainPanel(momentId);
+      if (uploadedMoments.some((moment) => moment.id === momentId)) {
+        openMomentInMainPanel(momentId);
+        return;
+      }
+
+      // It may have been posted after this feed was loaded.
+      fetchMoments()
+        .then((latest) => {
+          if (!latest.some((moment) => moment.id === momentId)) {
+            showFeedNotice('This moment is no longer available.', 2500);
+            return;
+          }
+          const known = new Set(feedOrder.map((moment) => moment.id));
+          // Added at the end, because scroll snapping would follow the current card if cards appeared above it.
+          const nextOrder = [...feedOrder, ...latest.filter((moment) => !known.has(moment.id))];
+          setUploadedMoments(latest);
+          setFeedOrder(nextOrder);
+          setFeedOrderInitialized(true);
+          openMomentInMainPanel(momentId, nextOrder);
+        })
+        .catch(() => showFeedNotice('Could not open this moment.', 2500));
     };
 
     window.addEventListener('moments-open-shared-moment', handleOpenSharedMoment as EventListener);
     return () => window.removeEventListener('moments-open-shared-moment', handleOpenSharedMoment as EventListener);
-  }, [feedOrderInitialized, feedOrder, uploadedMoments]);
+  }, [feedOrderInitialized, feedOrder, uploadedMoments]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  useEffect(() => {
-    const container = containerRef.current;
-    if (container) {
-      container.addEventListener('scroll', handleScroll);
-      return () => {
-        container.removeEventListener('scroll', handleScroll);
-        if (scrollIdleTimeoutRef.current) {
-          clearTimeout(scrollIdleTimeoutRef.current);
-          scrollIdleTimeoutRef.current = null;
-        }
-        scrollSessionStartIndexRef.current = null;
-        if (navigationLockRef.current) {
-          clearTimeout(navigationLockRef.current);
-          navigationLockRef.current = null;
-        }
-        if (feedNoticeTimeoutRef.current) {
-          clearTimeout(feedNoticeTimeoutRef.current);
-          feedNoticeTimeoutRef.current = null;
-        }
-      };
-    }
+  // The feed is unmounted while the gallery or login page shows, so restore its position when it returns.
+  const isFeedMounted = viewMode === 'feed' && currentUser !== null;
+  useLayoutEffect(() => {
+    if (!isFeedMounted) return;
+    setIsFeedScrolling(false);
+    scrollFeedTo(activeVideoIndex, 'auto');
+  }, [isFeedMounted]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Scroll once the cards the target depends on are on the page.
+  useLayoutEffect(() => {
+    if (pendingScroll) scrollFeedTo(pendingScroll.index, pendingScroll.behavior);
+  }, [pendingScroll]);
+
+  useEffect(() => () => {
+    [scrollIdleTimeoutRef, navigationLockRef, feedNoticeTimeoutRef].forEach((ref) => {
+      if (ref.current) clearTimeout(ref.current);
+      ref.current = null;
+    });
   }, []);
 
   useEffect(() => {
@@ -495,20 +545,9 @@ export default function App() {
     }
   }, [activeVideoIndex, feedMoments.length]);
 
-  useEffect(() => {
-    if (isFeedScrolling || feedMoments.length === 0) return;
-    const isAtEnd = activeVideoIndex >= feedMoments.length - 1;
-    if (!isAtEnd) return;
-
-    const timer = setTimeout(() => {
-      void refreshFeedAtEnd();
-    }, 900);
-
-    return () => clearTimeout(timer);
-  }, [activeVideoIndex, feedMoments.length, isFeedScrolling]); // eslint-disable-line react-hooks/exhaustive-deps
-
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const selectedFiles = Array.from(e.target.files || []) as File[];
+    e.target.value = ''; // Lets the same file be picked again.
     if (selectedFiles.length === 0) return;
 
     const isValidForMode = (file: File) => {
@@ -534,30 +573,71 @@ export default function App() {
   };
 
   useEffect(() => {
-    // Check for saved user
-    const savedUser = localStorage.getItem('moments_user');
-    if (savedUser) {
-      const parsedUser = JSON.parse(savedUser) as User;
-      const avatarOverride = getAvatarOverride(parsedUser.name);
-      const userWithOverride = avatarOverride ? { ...parsedUser, avatar: avatarOverride } : parsedUser;
-      setCurrentUser(userWithOverride);
-      localStorage.setItem('moments_user', JSON.stringify(userWithOverride));
+    const token = localStorage.getItem('moments_token');
+    if (!token) {
+      // A saved user without a token comes from an older version and could not do anything.
+      localStorage.removeItem('moments_user');
+      return;
     }
 
-    // Load persisted moments
-    fetch('/api/moments', { cache: 'no-store' })
-      .then(res => res.json())
-      .then(data => setUploadedMoments(data))
-      .catch(err => console.error('Failed to load moments:', err));
+    const signIn = (user: User) => {
+      const avatarOverride = getAvatarOverride(user.name);
+      const userWithOverride = avatarOverride ? { ...user, avatar: avatarOverride } : user;
+      setCurrentUser(userWithOverride);
+      localStorage.setItem('moments_user', JSON.stringify(userWithOverride));
+    };
+
+    fetch('/api/auth/me', { headers: { Authorization: `Bearer ${token}` } })
+      .then(async (res) => {
+        if (res.status === 401) {
+          localStorage.removeItem('moments_token');
+          localStorage.removeItem('moments_user');
+          return;
+        }
+        if (!res.ok) throw new Error(`Could not check the session (${res.status}).`);
+        signIn((await res.json()).user);
+      })
+      .catch(() => {
+        // The server cannot be reached, so keep the user signed in for now.
+        try {
+          const savedUser = JSON.parse(localStorage.getItem('moments_user') || 'null') as User | null;
+          if (savedUser?.name) signIn(savedUser);
+        } catch {
+          localStorage.removeItem('moments_user');
+        }
+      })
+      .finally(() => setIsRestoringSession(false));
   }, []);
 
   useEffect(() => {
-    if (!currentUser) return;
-    fetchStorageUsage().catch((err) => {
-      console.error('Failed to load storage usage:', err);
-    });
+    const handleAuthExpired = () => handleLogout();
+    window.addEventListener(AUTH_EXPIRED_EVENT, handleAuthExpired);
+    return () => window.removeEventListener(AUTH_EXPIRED_EVENT, handleAuthExpired);
+  }, []);
+
+  const currentUserName = currentUser?.name;
+  useEffect(() => {
+    if (!currentUserName) return;
+    let isCurrent = true;
+    setIsLoadingMoments(true);
+    fetchMoments()
+      .then((moments) => {
+        if (isCurrent) setUploadedMoments(moments);
+      })
+      .catch((err) => {
+        if (!isCurrent) return;
+        console.error('Failed to load moments:', err);
+        showFeedNotice('Could not load moments. Reload to try again.', 6000);
+      })
+      .finally(() => {
+        if (isCurrent) setIsLoadingMoments(false);
+      });
+    void fetchStorageUsage();
     void refreshUnreadChatCount();
-  }, [currentUser]); // eslint-disable-line react-hooks/exhaustive-deps
+    return () => {
+      isCurrent = false;
+    };
+  }, [currentUserName]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (!isChatOpen) return;
@@ -570,8 +650,9 @@ export default function App() {
   useEffect(() => {
     if (!currentUser) return;
 
+    // The badge is hidden while the chat is open, and nobody sees it in a hidden tab.
     const timer = setInterval(() => {
-      void refreshUnreadChatCount();
+      if (!isChatOpen && !document.hidden) void refreshUnreadChatCount();
     }, 3500);
 
     const onLocalChatUpdate = () => {
@@ -584,7 +665,7 @@ export default function App() {
       clearInterval(timer);
       window.removeEventListener('moments-chat-message-sent', onLocalChatUpdate as EventListener);
     };
-  }, [currentUser]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [currentUser, isChatOpen]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Initialize randomized feed order once when both user and moments are ready.
   useEffect(() => {
@@ -605,7 +686,7 @@ export default function App() {
     newSeenIds.add(moment.id);
     setSeenIds(newSeenIds);
     localStorage.setItem(SEEN_IDS_KEY(currentUser.name), JSON.stringify([...newSeenIds]));
-  }, [activeVideoIndex]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [activeVideoIndex, feedOrderInitialized, feedRenderEpoch]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     const container = containerRef.current;
@@ -623,11 +704,12 @@ export default function App() {
     });
   }, [activeVideoIndex, isFeedScrolling]);
 
-  const handleLogin = (user: User) => {
+  const handleLogin = (user: User, token?: string) => {
     const avatarOverride = getAvatarOverride(user.name);
     const userWithOverride = avatarOverride ? { ...user, avatar: avatarOverride } : user;
     setCurrentUser(userWithOverride);
     localStorage.setItem('moments_user', JSON.stringify(userWithOverride));
+    if (token) localStorage.setItem('moments_token', token);
     setFeedOrderInitialized(false);
     setFeedOrder([]);
     setSeenIds(new Set());
@@ -636,9 +718,22 @@ export default function App() {
   const handleLogout = () => {
     setCurrentUser(null);
     localStorage.removeItem('moments_user');
+    localStorage.removeItem('moments_token');
     setFeedOrderInitialized(false);
     setFeedOrder([]);
     setSeenIds(new Set());
+    setUploadedMoments([]);
+    setActiveVideoIndex(0);
+    setViewMode('feed');
+    setFilterType('all');
+    setSearchQuery('');
+    setIsSearchOpen(false);
+    setIsProfileModalOpen(false);
+    setIsStorageModalOpen(false);
+    setIsUploadModalOpen(false);
+    setIsChatOpen(false);
+    setUnreadChatCount(0);
+    setUploadFiles([]);
   };
 
   const handleUploadSubmit = async (e: React.FormEvent) => {
@@ -647,6 +742,7 @@ export default function App() {
 
     setIsUploading(true);
     setUploadProgress(0);
+    const newMoments: Moment[] = [];
 
     try {
       const baseDate =
@@ -655,8 +751,6 @@ export default function App() {
           : new Date(uploadFiles[0].lastModified).toISOString();
 
       const resolvedLocation = uploadLocation.trim() || 'Unknown Location';
-
-      const newMoments: Moment[] = [];
 
       for (let i = 0; i < uploadFiles.length; i += 1) {
         const file = uploadFiles[i];
@@ -689,17 +783,11 @@ export default function App() {
           uploadedAt: new Date().toISOString(),
         };
 
-        newMoments.push(newMoment);
-
-        await fetch('/api/moments', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(newMoment),
-        });
+        // The server fills in the owner from the token.
+        const { user: _owner, ...payload } = newMoment;
+        await apiFetch('/api/moments', { method: 'POST', body: JSON.stringify(payload) });
+        newMoments.unshift(newMoment);
       }
-
-      setUploadedMoments(prev => [...newMoments.reverse(), ...prev]);
-  setFeedOrder(prev => [...[...newMoments], ...prev]);
 
       setIsUploadModalOpen(false);
       setUploadFiles([]);
@@ -707,18 +795,27 @@ export default function App() {
       setUploadLocation('');
       setUploadDate(todayString());
       setDateInputMode('manual');
-      setActiveVideoIndex(0);
     } catch (err) {
       console.error('Upload error:', err);
+      // Keep only the files that still need uploading, so a retry does not post duplicates.
+      setUploadFiles(uploadFiles.slice(newMoments.length));
       const message = err instanceof Error ? err.message : 'Failed to upload media. Please try again.';
       alert(message);
     } finally {
+      if (newMoments.length > 0) {
+        setUploadedMoments((prev) => [...newMoments, ...prev]);
+        setFeedOrder((prev) => [...newMoments, ...prev]);
+        setActiveVideoIndex(0);
+        setFeedRenderEpoch((prev) => prev + 1); // New card elements, so scroll snapping cannot follow the old one.
+        setPendingScroll({ index: 0, behavior: 'auto' });
+      }
       setIsUploading(false);
     }
   };
 
-  const handleProfileImageChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleProfileImageChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file || !currentUser) return;
 
     if (!file.type.startsWith('image/')) {
@@ -726,36 +823,35 @@ export default function App() {
       return;
     }
 
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result !== 'string') return;
-
-      const updatedUser: User = {
-        ...currentUser,
-        avatar: reader.result,
-      };
-
+    try {
+      const avatar = await createAvatar(file);
+      const updatedUser: User = { ...currentUser, avatar };
       setCurrentUser(updatedUser);
       localStorage.setItem('moments_user', JSON.stringify(updatedUser));
-      saveAvatarOverride(currentUser.name, reader.result);
+      saveAvatarOverride(currentUser.name, avatar);
 
-      setUploadedMoments(prev =>
-        prev.map(moment =>
-          moment.user.name.toLowerCase() === currentUser.name.toLowerCase()
-            ? { ...moment, user: { ...moment.user, avatar: reader.result } }
-            : moment,
-        ),
-      );
-    };
-
-    reader.readAsDataURL(file);
-    e.target.value = '';
+      const applyAvatar = (moments: Moment[]) => moments.map((moment) => (
+        moment.user.name.toLowerCase() === currentUser.name.toLowerCase()
+          ? { ...moment, user: { ...moment.user, avatar } }
+          : moment
+      ));
+      setUploadedMoments(applyAvatar);
+      setFeedOrder(applyAvatar);
+    } catch (err) {
+      console.error('Failed to update profile picture:', err);
+      alert('Could not use this image. Please try another one.');
+    }
   };
+
+  if (isRestoringSession) {
+    return <div className="h-screen w-full bg-black" aria-busy="true" />;
+  }
 
   if (!currentUser) {
     return <LoginPage onLogin={handleLogin} />;
   }
 
+  const hasActiveFilter = searchQuery !== '' || filterType !== 'all';
   const myMoments = uploadedMoments.filter(moment => (
     moment.user.id === currentUser.id || moment.user.name.toLowerCase() === currentUser.name.toLowerCase()
   ));
@@ -841,9 +937,6 @@ export default function App() {
           </button>
         </div>
       </div>
-
-      {/* Search & Filter Bar Overlay */}
-      <AnimatePresence>
 
       {/* Profile Modal */}
       <AnimatePresence>
@@ -952,7 +1045,7 @@ export default function App() {
               <div className="flex items-center justify-between p-6 border-b border-white/10">
                 <div>
                   <h2 className="text-white text-2xl md:text-3xl font-light tracking-tighter italic serif">Storage</h2>
-                  <p className="text-white/40 text-[10px] uppercase tracking-[0.2em] font-bold mt-1">Supabase media usage</p>
+                  <p className="text-white/40 text-[10px] uppercase tracking-[0.2em] font-bold mt-1">{STORAGE_LABELS[storageUsage?.provider || ''] || 'Media usage'}</p>
                 </div>
                 <button
                   onClick={() => setIsStorageModalOpen(false)}
@@ -968,8 +1061,9 @@ export default function App() {
                   <p className="text-white text-xl font-medium mt-2">
                     {storageUsage
                       ? `${formatBytes(storageUsage.usedBytes)} / ${formatBytes(storageUsage.quotaBytes)}`
-                      : 'Loading...'}
+                      : storageError ? 'Unavailable' : 'Loading...'}
                   </p>
+                  {storageError && <p role="alert" className="text-red-300 text-sm mt-2">{storageError}</p>}
                   <div className="mt-4 h-2 rounded-full bg-white/10 overflow-hidden">
                     <div
                       className="h-full bg-emerald-400 transition-all"
@@ -985,11 +1079,11 @@ export default function App() {
                 <div className="grid grid-cols-2 gap-3 md:gap-4">
                   <div className="rounded-2xl border border-white/10 bg-white/5 p-4">
                     <p className="text-white/40 text-[10px] uppercase tracking-[0.2em] font-bold">Used</p>
-                    <p className="text-white text-2xl font-light mt-2">{formatBytes(storageUsage?.usedBytes || 0)}</p>
+                    <p className="text-white text-2xl font-light mt-2">{storageUsage ? formatBytes(storageUsage.usedBytes) : '–'}</p>
                   </div>
                   <div className="rounded-2xl border border-white/10 bg-white/5 p-4">
                     <p className="text-white/40 text-[10px] uppercase tracking-[0.2em] font-bold">Remaining</p>
-                    <p className="text-white text-2xl font-light mt-2">{formatBytes(storageUsage?.remainingBytes || 0)}</p>
+                    <p className="text-white text-2xl font-light mt-2">{storageUsage ? formatBytes(storageUsage.remainingBytes) : '–'}</p>
                   </div>
                 </div>
               </div>
@@ -997,6 +1091,9 @@ export default function App() {
           </motion.div>
         )}
       </AnimatePresence>
+
+      {/* Search & Filter Bar Overlay */}
+      <AnimatePresence>
         {isSearchOpen && (
           <motion.div 
             initial={{ opacity: 0, y: -20 }}
@@ -1057,6 +1154,7 @@ export default function App() {
             <div 
               ref={containerRef}
               className="h-full w-full overflow-y-scroll snap-y snap-mandatory no-scrollbar"
+              onScroll={handleScroll}
               onTouchStart={handleFeedTouchStart}
               onTouchEnd={handleFeedTouchEnd}
             >
@@ -1074,6 +1172,11 @@ export default function App() {
                       shouldPreloadMedia={index >= activeVideoIndex && index <= activeVideoIndex + FEED_MEDIA_PRELOAD_DISTANCE}
                       currentUserName={currentUser.name}
                       onShareToChat={handleShareMomentToChat}
+                      onLikeChange={(id, likes, likedBy) => {
+                        const applyLikes = (moments: Moment[]) => moments.map(m => (m.id === id ? { ...m, likes, likedBy } : m));
+                        setUploadedMoments(applyLikes);
+                        setFeedOrder(applyLikes);
+                      }}
                       onDelete={(id) => {
                         setUploadedMoments(prev => prev.filter(m => m.id !== id));
                         setFeedOrder(prev => prev.filter(m => m.id !== id));
@@ -1089,12 +1192,12 @@ export default function App() {
                     className="max-w-md"
                   >
                     <h1 className="text-5xl md:text-7xl font-light tracking-tighter italic serif mb-6 md:mb-8">
-                      {searchQuery ? 'No matches found.' : 'No moments captured yet.'}
+                      {isLoadingMoments ? 'Loading moments...' : hasActiveFilter ? 'No matches found.' : 'No moments captured yet.'}
                     </h1>
                     <p className="text-white/40 text-base md:text-lg mb-8 md:mb-12 font-light">
-                      {searchQuery ? `Try searching for something else or clear the filter.` : 'Share your first outing to begin your editorial feed.'}
+                      {isLoadingMoments ? '' : hasActiveFilter ? 'Try searching for something else or clear the filter.' : 'Share your first outing to begin your editorial feed.'}
                     </p>
-                    {!searchQuery && (
+                    {!isLoadingMoments && !hasActiveFilter && (
                       <button 
                         onClick={() => {
                           setDateInputMode('manual');
@@ -1127,9 +1230,8 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => stepFeedBy(1)}
-                    disabled={activeVideoIndex >= feedMoments.length - 1}
                     className="pointer-events-auto w-11 h-11 rounded-full border border-white/20 bg-black/50 backdrop-blur-md text-white flex items-center justify-center disabled:opacity-30"
-                    title="Next"
+                    title={activeVideoIndex >= feedMoments.length - 1 ? 'Reload feed' : 'Next'}
                   >
                     <ChevronDown size={18} />
                   </button>
@@ -1183,12 +1285,7 @@ export default function App() {
                               initial={{ opacity: 0, y: 20 }}
                               animate={{ opacity: 1, y: 0 }}
                               transition={{ delay: (groupIndex * 0.04) + (index * 0.03) }}
-                              onClick={() => {
-                                const feedIndex = feedMoments.findIndex((m) => m.id === moment.id);
-                                if (feedIndex < 0) return;
-                                setViewMode('feed');
-                                scrollToFeedIndex(feedIndex);
-                              }}
+                              onClick={() => openMomentInMainPanel(moment.id)}
                               className="aspect-[3/4] relative rounded-3xl overflow-hidden cursor-pointer group"
                             >
                               {moment.type === 'video' ? (
@@ -1232,12 +1329,7 @@ export default function App() {
                               initial={{ opacity: 0, x: -20 }}
                               animate={{ opacity: 1, x: 0 }}
                               transition={{ delay: (dateIndex * 0.08) + (mIndex * 0.04) }}
-                              onClick={() => {
-                                const feedIndex = feedMoments.findIndex((m) => m.id === moment.id);
-                                if (feedIndex < 0) return;
-                                setViewMode('feed');
-                                scrollToFeedIndex(feedIndex);
-                              }}
+                              onClick={() => openMomentInMainPanel(moment.id)}
                               className="bg-white/5 rounded-3xl overflow-hidden border border-white/5 hover:border-white/20 transition-all cursor-pointer group"
                             >
                               <div className="aspect-video relative overflow-hidden">
@@ -1281,7 +1373,7 @@ export default function App() {
               animate={{ x: 0 }}
               exit={{ x: '100%' }}
               transition={{ type: 'spring', damping: 25, stiffness: 200 }}
-              className="absolute md:relative inset-0 md:inset-auto md:w-full md:max-w-md h-full z-[70] md:z-40"
+              className="absolute md:relative inset-x-0 top-0 bottom-[calc(4rem+env(safe-area-inset-bottom))] md:inset-auto md:w-full md:max-w-md md:h-full z-[70] md:z-40"
             >
               <div className="h-full relative">
                 <Chat currentUser={currentUser} />
@@ -1347,7 +1439,7 @@ export default function App() {
                   onClick={() => setIsUploadModalOpen(false)}
                   className="w-10 h-10 md:w-12 md:h-12 rounded-full border border-white/10 flex items-center justify-center text-white/40 hover:text-white hover:border-white transition-all"
                 >
-                  <X size={20} md:size={24} />
+                  <X size={20} />
                 </button>
               </div>
 

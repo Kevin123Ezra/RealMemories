@@ -1,8 +1,9 @@
-import React, { useState, useRef, useEffect, useMemo } from 'react';
+import React, { useState, useRef, useEffect, useLayoutEffect, useMemo } from 'react';
 import { Send, User, Image as ImageIcon, ChevronDown, Reply, Pencil, Trash2, X, MoreHorizontal } from 'lucide-react';
 import { ChatMessage, User as UserType } from '../types';
 import { motion, AnimatePresence } from 'motion/react';
 import { MAX_MEDIA_UPLOAD_BYTES, uploadMediaFile } from '../upload';
+import { apiFetch } from '../api';
 
 const CHAT_CACHE_KEY = 'moments_chat_cache';
 
@@ -22,6 +23,8 @@ export const Chat: React.FC<ChatProps> = ({ currentUser }) => {
   const [activeMenuId, setActiveMenuId] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const chatFileRef = useRef<HTMLInputElement>(null);
+  const stickToBottomRef = useRef(true);
+  const lastSavedSeenIdRef = useRef<string | null>(null);
 
   const seenStorageKey = useMemo(
     () => `moments_last_seen_chat_${currentUser.name.toLowerCase()}`,
@@ -34,15 +37,19 @@ export const Chat: React.FC<ChatProps> = ({ currentUser }) => {
     return scrollHeight - (scrollTop + clientHeight) < 48;
   };
 
+  const scrollToBottom = () => {
+    stickToBottomRef.current = true;
+    if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+  };
+
+  const keepAtBottom = () => {
+    if (stickToBottomRef.current) scrollToBottom();
+  };
+
   const recalculateUnseen = (list: ChatMessage[], seenId?: string | null) => {
     const resolvedSeenId = seenId ?? localStorage.getItem(seenStorageKey);
-    if (!resolvedSeenId) {
-      setUnseenCount(list.length);
-      return;
-    }
-
     const seenIndex = list.findIndex((m) => m.id === resolvedSeenId);
-    setUnseenCount(seenIndex >= 0 ? Math.max(0, list.length - (seenIndex + 1)) : list.length);
+    setUnseenCount(list.slice(seenIndex + 1).filter((m) => m.userName !== currentUser.name).length);
   };
 
   const normalizeMessage = (msg: ChatMessage): ChatMessage => ({
@@ -59,8 +66,8 @@ export const Chat: React.FC<ChatProps> = ({ currentUser }) => {
       if (!existing) {
         byId.set(msg.id, msg);
       } else {
+        // The newer copy replaces the old one completely, so removed content does not linger.
         byId.set(msg.id, {
-          ...existing,
           ...msg,
           seenBy: Array.from(new Set([...(existing.seenBy || []), ...(msg.seenBy || [])])),
         });
@@ -88,12 +95,13 @@ export const Chat: React.FC<ChatProps> = ({ currentUser }) => {
     if (!messageId) return;
     localStorage.setItem(seenStorageKey, messageId);
     setUnseenCount(0);
+    if (lastSavedSeenIdRef.current === messageId) return;
     try {
-      await fetch('/api/chat/seen', {
+      const { found } = await apiFetch<{ found: boolean }>('/api/chat/seen', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ userName: currentUser.name, lastSeenMessageId: messageId }),
+        body: JSON.stringify({ lastSeenMessageId: messageId }),
       });
+      if (found) lastSavedSeenIdRef.current = messageId;
     } catch {
       // Best effort only.
     }
@@ -128,20 +136,10 @@ export const Chat: React.FC<ChatProps> = ({ currentUser }) => {
     if (!nextText) return;
 
     try {
-      const res = await fetch(`/api/chat/messages/${encodeURIComponent(messageId)}`, {
+      const payload = await apiFetch(`/api/chat/messages/${encodeURIComponent(messageId)}`, {
         method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-user-name': currentUser.name,
-        },
         body: JSON.stringify({ text: nextText }),
       });
-
-      if (!res.ok) {
-        throw new Error(await res.text());
-      }
-
-      const payload = await res.json();
       const updated = normalizeMessage(payload.message as ChatMessage);
       setMessages((prev) => prev.map((m) => (m.id === messageId ? updated : m)));
       cancelEditing();
@@ -153,18 +151,7 @@ export const Chat: React.FC<ChatProps> = ({ currentUser }) => {
 
   const deleteMessage = async (messageId: string) => {
     try {
-      const res = await fetch(`/api/chat/messages/${encodeURIComponent(messageId)}`, {
-        method: 'DELETE',
-        headers: {
-          'x-user-name': currentUser.name,
-        },
-      });
-
-      if (!res.ok) {
-        throw new Error(await res.text());
-      }
-
-      const payload = await res.json();
+      const payload = await apiFetch(`/api/chat/messages/${encodeURIComponent(messageId)}`, { method: 'DELETE' });
       const updated = normalizeMessage(payload.message as ChatMessage);
       setMessages((prev) => prev.map((m) => (m.id === messageId ? updated : m)));
       if (replyTarget?.id === messageId) {
@@ -182,9 +169,8 @@ export const Chat: React.FC<ChatProps> = ({ currentUser }) => {
   useEffect(() => {
     const syncHistory = async () => {
       try {
-        const response = await fetch('/api/chat/messages');
-        const history = await response.json();
-        const hydrated: ChatMessage[] = (history || []).map((msg: ChatMessage) => normalizeMessage(msg));
+        const history = await apiFetch<ChatMessage[]>('/api/chat/messages');
+        const hydrated: ChatMessage[] = history.map((msg: ChatMessage) => normalizeMessage(msg));
         setMessages((prev) => {
           const merged = mergeMessages(prev, hydrated);
           localStorage.setItem(CHAT_CACHE_KEY, JSON.stringify(merged));
@@ -197,7 +183,13 @@ export const Chat: React.FC<ChatProps> = ({ currentUser }) => {
     };
 
     const cachedRaw = localStorage.getItem(CHAT_CACHE_KEY);
-    const cached: ChatMessage[] = cachedRaw ? JSON.parse(cachedRaw) : [];
+    let cached: ChatMessage[] = [];
+    try {
+      const parsed = JSON.parse(cachedRaw || '[]');
+      if (Array.isArray(parsed)) cached = parsed;
+    } catch {
+      localStorage.removeItem(CHAT_CACHE_KEY);
+    }
     const normalizedCache = cached.map(normalizeMessage);
     if (normalizedCache.length > 0) {
       setMessages(normalizedCache);
@@ -216,8 +208,9 @@ export const Chat: React.FC<ChatProps> = ({ currentUser }) => {
     window.addEventListener('focus', onFocusSync);
     document.addEventListener('visibilitychange', onFocusSync);
 
+    // A hidden tab catches up through the visibilitychange listener.
     const timer = setInterval(() => {
-      void syncHistory();
+      if (!document.hidden) void syncHistory();
     }, 3000);
 
     const onLocalMessage = (event: Event) => {
@@ -225,12 +218,8 @@ export const Chat: React.FC<ChatProps> = ({ currentUser }) => {
       if (!detail?.id) return;
       const normalized = normalizeMessage(detail);
       setMessages((prev) => mergeMessages(prev, [normalized]));
+      stickToBottomRef.current = true;
       void persistSeen(normalized.id);
-      setTimeout(() => {
-        if (scrollRef.current) {
-          scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
-        }
-      }, 0);
     };
     window.addEventListener('moments-chat-message-sent', onLocalMessage as EventListener);
 
@@ -241,6 +230,9 @@ export const Chat: React.FC<ChatProps> = ({ currentUser }) => {
       window.removeEventListener('moments-chat-message-sent', onLocalMessage as EventListener);
     };
   }, [currentUser.name, seenStorageKey]);
+
+  // Open at the newest message and follow new ones, unless the user has scrolled up.
+  useLayoutEffect(keepAtBottom, [messages]);
 
   useEffect(() => {
     localStorage.setItem(CHAT_CACHE_KEY, JSON.stringify(messages));
@@ -274,7 +266,20 @@ export const Chat: React.FC<ChatProps> = ({ currentUser }) => {
     return () => window.removeEventListener('click', closeMenu);
   }, []);
 
-  const handleSend = (e: React.FormEvent) => {
+  // Show the message right away, and take it back if the server did not save it.
+  const sendMessage = async (message: ChatMessage) => {
+    stickToBottomRef.current = true;
+    setMessages((prev) => [...prev, message]);
+    try {
+      await apiFetch('/api/chat/messages', { method: 'POST', body: JSON.stringify(message) });
+    } catch (err) {
+      setMessages((prev) => prev.filter((m) => m.id !== message.id));
+      throw err;
+    }
+    void persistSeen(message.id);
+  };
+
+  const handleSend = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!inputValue.trim()) return;
 
@@ -294,26 +299,20 @@ export const Chat: React.FC<ChatProps> = ({ currentUser }) => {
       replyTo: replyPayload,
       sender: 'user',
       userName: currentUser.name,
-      userAvatar: currentUser.avatar,
       timestamp: new Date().toISOString(),
       seenBy: [currentUser.name],
     };
 
-    setMessages(prev => [...prev, newMessage]);
-    void fetch('/api/chat/messages', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(newMessage),
-    });
-    void persistSeen(newMessage.id);
     setInputValue('');
     setReplyTarget(null);
-
-    setTimeout(() => {
-      if (scrollRef.current) {
-        scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
-      }
-    }, 0);
+    try {
+      await sendMessage(newMessage);
+    } catch (err) {
+      console.error('Failed to send message:', err);
+      setInputValue((current) => current || newMessage.text || '');
+      setReplyTarget((current) => current || replyTarget);
+      alert(err instanceof Error ? err.message : 'Failed to send message.');
+    }
   };
 
   const handleSendMedia = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -354,28 +353,16 @@ export const Chat: React.FC<ChatProps> = ({ currentUser }) => {
         replyTo: replyPayload,
         sender: 'user',
         userName: currentUser.name,
-        userAvatar: currentUser.avatar,
         timestamp: new Date().toISOString(),
         seenBy: [currentUser.name],
       };
 
-      setMessages(prev => [...prev, mediaMessage]);
-      await fetch('/api/chat/messages', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(mediaMessage),
-      });
-      await persistSeen(mediaMessage.id);
+      await sendMessage(mediaMessage);
       setInputValue('');
       setReplyTarget(null);
-      setTimeout(() => {
-        if (scrollRef.current) {
-          scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
-        }
-      }, 0);
     } catch (err) {
       console.error('Failed to upload chat media:', err);
-      alert('Failed to send media in chat.');
+      alert(err instanceof Error ? err.message : 'Failed to send media in chat.');
     } finally {
       setIsUploadingMedia(false);
       e.target.value = '';
@@ -383,6 +370,7 @@ export const Chat: React.FC<ChatProps> = ({ currentUser }) => {
   };
 
   const handleScroll = () => {
+    stickToBottomRef.current = isNearBottom();
     if (!isTabFocused || !isNearBottom()) return;
     const lastMessage = messages[messages.length - 1];
     if (lastMessage) {
@@ -391,9 +379,7 @@ export const Chat: React.FC<ChatProps> = ({ currentUser }) => {
   };
 
   const jumpToLatest = () => {
-    if (scrollRef.current) {
-      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
-    }
+    scrollToBottom();
     const lastMessage = messages[messages.length - 1];
     if (lastMessage) void persistSeen(lastMessage.id);
   };
@@ -435,9 +421,9 @@ export const Chat: React.FC<ChatProps> = ({ currentUser }) => {
                     {msg.userName}
                   </span>
                 )}
-                <div className={`relative flex items-start gap-2 ${msg.sender === 'user' ? 'flex-row-reverse' : 'flex-row'}`}>
+                <div className={`relative flex max-w-full items-start gap-2 ${msg.sender === 'user' ? 'flex-row-reverse' : 'flex-row'}`}>
                   <div 
-                    className={`max-w-[80%] px-4 py-3 rounded-2xl text-sm ${
+                    className={`max-w-[80%] min-w-0 [overflow-wrap:anywhere] px-4 py-3 rounded-2xl text-sm ${
                       msg.sender === 'user' 
                         ? 'bg-white text-black font-medium rounded-tr-none' 
                         : 'bg-white/10 text-white border border-white/10 rounded-tl-none'
@@ -450,10 +436,10 @@ export const Chat: React.FC<ChatProps> = ({ currentUser }) => {
                       </div>
                     )}
                     {msg.type === 'image' && msg.mediaUrl && (
-                      <img src={msg.mediaUrl} alt="chat upload" className="w-full max-w-[220px] rounded-xl mb-2" />
+                      <img src={msg.mediaUrl} alt="chat upload" onLoad={keepAtBottom} className="w-full max-w-[220px] rounded-xl mb-2" />
                     )}
                     {msg.type === 'video' && msg.mediaUrl && (
-                      <video src={msg.mediaUrl} controls className="w-full max-w-[220px] rounded-xl mb-2" />
+                      <video src={msg.mediaUrl} controls onLoadedMetadata={keepAtBottom} className="w-full max-w-[220px] rounded-xl mb-2" />
                     )}
                     {msg.sharedMomentId && (
                       <button
@@ -478,6 +464,11 @@ export const Chat: React.FC<ChatProps> = ({ currentUser }) => {
                           type="text"
                           value={editingValue}
                           onChange={(e) => setEditingValue(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') void saveEdit(msg.id);
+                            if (e.key === 'Escape') cancelEditing();
+                          }}
+                          autoFocus
                           className={`w-full rounded-lg px-2 py-1 text-sm outline-none ${msg.sender === 'user' ? 'bg-black/10 text-black' : 'bg-white/10 text-white border border-white/20'}`}
                         />
                         <div className="flex items-center justify-end gap-2">

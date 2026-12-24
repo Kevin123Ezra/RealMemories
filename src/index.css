@@ -1,10 +1,27 @@
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;900&family=Cormorant+Garamond:ital,wght@0,300;0,400;0,500;0,600;0,700;1,300;1,400;1,500;1,600;1,700&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;900&family=Cormorant+Garamond:ital,wght@0,300;0,400;0,500;0,600;0,700;1,300;1,400;1,500;1,600;1,700&family=Playfair+Display:ital,wght@0,400;0,500;1,400;1,500&family=Raleway:wght@400;500;600&family=Red+Hat+Mono:wght@400&display=swap');
 @import "tailwindcss";
 
 @theme {
   --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif;
   --font-serif: "Cormorant Garamond", serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+
+  /* "Moments — Obsidian Editorial" auth design tokens */
+  --font-display: "Playfair Display", serif;
+  --font-label: "Raleway", sans-serif;
+  --font-body-editorial: "Raleway", sans-serif;
+  --font-mono-editorial: "Red Hat Mono", ui-monospace, monospace;
+
+  --color-surface: #08080A;
+  --color-surface-container-low: #0E0E10;
+  --color-surface-container: #141416;
+  --color-surface-container-high: #1C1C1F;
+  --color-on-surface: #F4F4F5;
+  --color-on-surface-variant: #A1A1AA;
+  --color-outline-variant: #27272A;
+  --color-primary: #FFFFFF;
+  --color-on-primary: #08080A;
+  --color-error: #FFB4AB;
 }
 
 @layer utilities {
